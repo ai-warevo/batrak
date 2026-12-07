@@ -1,0 +1,6 @@
+# Every text file is LF in the index and in every checkout, whatever the machine's core.autocrlf says.
+# `text=auto` lets git detect binaries itself (the three wiremock __files stay byte-exact); `eol=lf` is what a
+# Windows editor's CRLF save is normalised back to on commit, so two clones on two OSes never disagree about the
+# same tree. A CRLF Makefile additionally breaks make's recipe parsing; its line stays as the explicit case.
+* text=auto eol=lf
+Makefile text eol=lf

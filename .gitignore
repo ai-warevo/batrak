@@ -1,0 +1,73 @@
+# Build directories
+build/
+bin/
+out/
+cmake-build-*/
+
+
+# CMake generated files
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+install_manifest.txt
+compile_commands.json
+CTestTestfile.cmake
+_deps/
+dist
+coverage.xml
+htmlcov
+
+# Visual Studio / MSVC
+.vs/
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+*.sln
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.pdb
+*.ilk
+*.ipch
+*.tlog
+
+# IDE & Editors
+.vscode/
+.idea/
+.cache/
+.clangd/
+
+# Compiled binaries & libraries
+*.exe
+*.dll
+*.so
+*.dylib
+*.a
+*.lib
+*.obj
+*.o
+__pycache__
+
+# OS specific
+.DS_Store
+Thumbs.db
+
+# Ambiguous name — conflicts with C++20 <version> header when project root
+# is in the include path (target_include_directories adds CMAKE_CURRENT_SOURCE_DIR).
+version
+# ...but the project's own VERSION file, which the root CMakeLists.txt reads the release from, must be tracked: with
+# core.ignorecase=true the pattern above would otherwise hide it and every build would fail at configure time.
+!/VERSION
+
+CMakeUserPresets.json
+
+# Legacy env file (unused; config.json holds all settings)
+.env
+data/
+
+# Logs
+*.log
+
+# Local runtime config (copy of config.json.example, contains secrets)
+/config.json
