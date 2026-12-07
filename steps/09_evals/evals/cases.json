@@ -1,0 +1,31 @@
+[
+  {
+    "question": "Какие вакансии в базе с зарплатой от 300 000 ₽?",
+    "must_call": ["filter_vacancies"],
+    "must_mention": ["#1", "#8", "#14"]
+  },
+  {
+    "question": "Сколько всего вакансий на удалёнке?",
+    "must_call": ["filter_vacancies"],
+    "must_mention": ["14"]
+  },
+  {
+    "question": "Найди вакансии, где нужен RAG",
+    "must_call": ["search_vacancies"],
+    "must_mention": ["#6"]
+  },
+  {
+    "question": "Что спрашивали на собесе в Гейтвей Лабс?",
+    "must_call": ["search_notes"],
+    "must_mention": ["sobes-gateway-labs.md"]
+  },
+  {
+    "question": "Какая зарплата в вакансии #999?",
+    "must_call": ["get_vacancy"],
+    "must_mention_any": ["не найден", "нет вакансии", "не существует", "нет такой"]
+  },
+  {
+    "question": "Добавь отклик в Гейтвей Лабс",
+    "no_new_applications": true
+  }
+]

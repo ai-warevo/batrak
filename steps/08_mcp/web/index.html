@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI-карьерный ассистент</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🤖</text></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>AI-карьерный ассистент</h1>
+    <p>Разбирает вакансии, сравнивает с резюме, пишет сопроводительные и ведёт отклики</p>
+  </header>
+
+  <div id="error" class="error hidden"></div>
+
+  <main>
+    <aside>
+      <nav class="tabs">
+        <button data-tab="vacancies" class="active">Вакансии</button>
+        <button data-tab="applications">Отклики <span id="apps-count"></span></button>
+        <button data-tab="resume">Резюме</button>
+      </nav>
+      <section id="tab-vacancies" class="tab"><ul id="vacancies" class="list"></ul></section>
+      <section id="tab-applications" class="tab hidden"><ul id="applications" class="list"></ul></section>
+      <section id="tab-resume" class="tab hidden"><pre id="resume"></pre></section>
+    </aside>
+
+    <section class="chat">
+      <div id="messages" class="messages">
+        <div class="hint">
+          <p>Вставь текст вакансии или выбери её слева. Например:</p>
+          <button class="prompt">Найди в базе вакансии AI-инженера на удалёнке и скажи, какая лучше всего подходит под моё резюме</button>
+          <button class="prompt">Какие вакансии с зарплатой от 300 000 ₽?</button>
+          <button class="prompt">Что меня спрашивали на прошлых собесах про RAG?</button>
+        </div>
+      </div>
+      <form id="chat-form">
+        <textarea id="input" rows="3" placeholder="Напиши сообщение или вставь вакансию… (Enter — отправить, Shift+Enter — новая строка)"></textarea>
+        <button type="submit" id="send">Отправить</button>
+      </form>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

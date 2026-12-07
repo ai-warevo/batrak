@@ -1,0 +1,105 @@
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: #f4f5f7;
+  color: #1c1c1e;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+header { padding: 16px 24px 8px; }
+header h1 { margin: 0; font-size: 26px; }
+header p { margin: 4px 0 0; color: #6b6b70; }
+
+.error {
+  margin: 8px 24px 0;
+  padding: 10px 14px;
+  background: #ffe5e5;
+  color: #b3261e;
+  border-radius: 10px;
+  white-space: pre-wrap;
+}
+.hidden { display: none !important; }
+
+main {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 380px 1fr;
+  gap: 16px;
+  padding: 16px 24px 24px;
+  min-height: 0;
+}
+aside, .chat {
+  background: #fff;
+  border-radius: 16px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .06);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.tabs { display: flex; gap: 6px; padding: 12px; border-bottom: 1px solid #eee; }
+.tabs button {
+  border: 1px solid #e0e0e4; background: #fff; border-radius: 999px;
+  padding: 6px 14px; font-size: 14px; cursor: pointer;
+}
+.tabs button.active { background: #1c1c1e; color: #fff; border-color: #1c1c1e; }
+.tab { overflow-y: auto; flex: 1; }
+#resume { white-space: pre-wrap; font-family: inherit; font-size: 14px; padding: 16px; margin: 0; }
+
+.list { list-style: none; margin: 0; padding: 8px; }
+.list li { padding: 12px; border-radius: 12px; cursor: pointer; }
+.list li:hover { background: #f4f5f7; }
+.list .title { font-weight: 600; }
+.list .meta { color: #6b6b70; font-size: 13px; margin-top: 2px; }
+.list .actions { display: flex; gap: 6px; margin-top: 8px; }
+.list .actions button {
+  border: none; background: #eef1ff; color: #3b5bdb;
+  padding: 6px 10px; border-radius: 8px; cursor: pointer; font-size: 13px;
+}
+.status { display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 999px; background: #eef1ff; color: #3b5bdb; }
+.note { font-size: 13px; color: #444; margin-top: 4px; }
+
+.analysis { margin-top: 10px; padding: 10px; border-radius: 10px; background: #f8f9fb; font-size: 13px; }
+.score { font-size: 22px; font-weight: 700; }
+.score.good { color: #2f9e44; } .score.mid { color: #e8a317; } .score.bad { color: #e03131; }
+.analysis ul { margin: 4px 0 8px; padding-left: 18px; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+.chip { background: #e9ecef; border-radius: 6px; padding: 2px 6px; font-size: 12px; }
+
+.messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.msg { max-width: 85%; padding: 10px 14px; border-radius: 14px; line-height: 1.5; white-space: pre-wrap; word-wrap: break-word; }
+.msg.user { align-self: flex-end; background: #3b5bdb; color: #fff; border-bottom-right-radius: 4px; }
+.msg.assistant { align-self: flex-start; background: #f1f3f5; border-bottom-left-radius: 4px; }
+.msg.assistant.typing::after { content: "▍"; animation: blink 1s infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+
+.tool {
+  align-self: flex-start; font-size: 13px; color: #5c5f66;
+  background: #fff8e6; border: 1px solid #ffe3a3; border-radius: 10px; padding: 6px 10px; max-width: 85%;
+}
+.tool summary { cursor: pointer; }
+.tool pre { white-space: pre-wrap; margin: 6px 0 0; font-size: 12px; }
+
+.hint { color: #6b6b70; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.hint p { margin: 0; }
+.prompt {
+  border: 1px solid #e0e0e4; background: #fff; border-radius: 10px;
+  padding: 8px 12px; cursor: pointer; text-align: left; font-size: 14px;
+}
+.prompt:hover { background: #f4f5f7; }
+
+#chat-form { display: flex; gap: 8px; padding: 12px; border-top: 1px solid #eee; }
+#input {
+  flex: 1; resize: none; border: 1px solid #e0e0e4; border-radius: 12px;
+  padding: 10px 12px; font: inherit; font-size: 15px;
+}
+#send {
+  border: none; background: #3b5bdb; color: #fff; border-radius: 12px;
+  padding: 0 20px; font-size: 15px; font-weight: 600; cursor: pointer;
+}
+#send:disabled { opacity: .5; cursor: default; }
+
+.analysis li { padding: 0; cursor: auto; border-radius: 0; }
+.analysis li:hover { background: none; }
