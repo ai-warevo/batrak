@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Динамический импорт из-за цифр и дефисов в имени папки
-lesson = importlib.import_module("app.004-tool-call")
+lesson = importlib.import_module("app.005-embeddings-metatool")
 
 
 async def main() -> None:
