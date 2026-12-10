@@ -1,0 +1,53 @@
+# Database Schema & Hybrid Retrieval
+
+## 1. PostgreSQL Schema (`migrations/001_init.sql`)
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE TABLE indexed_files (
+    file_path       TEXT PRIMARY KEY,
+    file_sha256     CHAR(64) NOT NULL,
+    mtime_ns        BIGINT NOT NULL,
+    chunk_count     INT NOT NULL,
+    indexed_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE note_chunks (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    file_path       TEXT NOT NULL REFERENCES indexed_files(file_path) ON DELETE CASCADE,
+    heading_path    TEXT NOT NULL,
+    chunk_index     INT NOT NULL,
+    content         TEXT NOT NULL,
+    content_hash    CHAR(64) NOT NULL,
+    tags            TEXT[] NOT NULL DEFAULT '{}',
+    outgoing_links  TEXT[] NOT NULL DEFAULT '{}',
+    embedding       VECTOR(768) NOT NULL,
+    fts_vector      TSVECTOR GENERATED ALWAYS AS (
+                        setweight(to_tsvector('russian', coalesce(heading_path, '')), 'A') ||
+                        setweight(to_tsvector('russian', coalesce(content, '')), 'B') ||
+                        setweight(to_tsvector('english', coalesce(content, '')), 'C')
+                    ) STORED,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (file_path, chunk_index)
+);
+
+CREATE INDEX idx_chunks_embedding ON note_chunks USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX idx_chunks_fts       ON note_chunks USING gin (fts_vector);
+CREATE INDEX idx_chunks_tags      ON note_chunks USING gin (tags);
+CREATE INDEX idx_chunks_links     ON note_chunks USING gin (outgoing_links);
+```
+
+## 2. Incremental Sync Strategy
+1. Compute `file_sha256`. If it matches `indexed_files.file_sha256`, skip immediately.
+2. Parse note into chunks via `notekeeper_core`. Compute `content_hash = sha256(heading_path + "\n" + content)` for each chunk.
+3. Load existing `(chunk_index, content_hash, embedding)` rows for `file_path`.
+4. Call the embedding server (`:6970`, prefix `"search_document: "`) **only** for chunks whose `content_hash` changed or is new.
+5. Upsert all chunks in a single transaction and delete trailing rows where `chunk_index >= new_chunk_count`.
+
+## 3. Hybrid Search Query (Reciprocal Rank Fusion)
+* Run two candidate CTEs (`LIMIT 20` each), optionally pre-filtered by `tags @> ARRAY[$tag]` and `file_path LIKE $folder || '%'`:
+  1. **Vector CTE:** `ORDER BY embedding <=> $query_vec ASC`
+  2. **Full-Text CTE:** `WHERE fts_vector @@ (websearch_to_tsquery('russian', $q) || websearch_to_tsquery('english', $q)) ORDER BY ts_rank_cd(...) DESC`
+* Merge using RRF with `k = 60`: `score = COALESCE(1.0 / (60 + vec_rank), 0) + COALESCE(1.0 / (60 + fts_rank), 0)`.
+* Return top `limit` (default `5`, max `10`) chunks formatted with `file_path`, `heading_path`, `tags`, `outgoing_links`, and truncated `content` (max 1,500 chars per chunk).
