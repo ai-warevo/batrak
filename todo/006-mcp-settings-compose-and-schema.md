@@ -1,0 +1,192 @@
+# 006 — `notekeeper_mcp`: settings, `pgvector` compose service, SQL migration + repository core
+
+## Goal & Phase Reference
+**Phase 2** (`docs/ROADMAP.md` — *Phase 2*, bullets 1–2: `docker-compose.yml` with `pgvector/pgvector:pg17`, SQL migration runner, `asyncpg` repository).
+Single outcome: a running Postgres with the exact schema from `docs/DATABASE.md`, loaded by code, plus typed settings.
+
+## Dependencies
+`001-uv-workspace-scaffold.md`, `002-core-models-and-errors.md`
+
+## Files to Create / Modify
+* Create: `src/notekeeper_mcp/config.py` (≤ 90 lines)
+* Create: `src/notekeeper_mcp/storage/repository.py` (≤ 250 lines; tasks 007 and 008 extend this same file)
+* Create: `migrations/001_init.sql`
+* Create: `docker-compose.yml`
+* Create: `.env.example`
+* Create: `tests/mcp/test_006_config.py`, `tests/mcp/test_006_schema.py`
+
+## Step-by-Step Implementation Guide (Junior-Friendly)
+
+### 1. Forbidden imports in `notekeeper_mcp`
+`notekeeper_mcp` may import **only** `notekeeper_core` from inside the repo. Importing `notekeeper_bot`, `aiogram`, `langgraph`, or `openai` breaks the `import-linter` contract from task 001. Allowed third-party: `mcp`, `asyncpg`, `pgvector`, `httpx`, `watchdog`, `pydantic-settings`, `uvicorn`.
+
+### 2. `src/notekeeper_mcp/config.py`
+```python
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    vault_root: Path = Field(default=Path("./vault"))
+    pg_dsn: str = Field(default="postgresql://notekeeper:notekeeper@127.0.0.1:5432/notekeeper")
+
+    embed_base_url: str = Field(default="http://127.0.0.1:6970")
+    embed_model: str = Field(default="nomic-embed-text-v1.5")
+    embed_timeout_sec: float = Field(default=30.0)
+
+    mcp_host: str = Field(default="0.0.0.0")
+    mcp_port: int = Field(default=7700)
+
+    git_sync_interval_sec: int = Field(default=300)
+    git_remote_name: str = Field(default="origin")
+    git_branch: str = Field(default="main")
+    git_author_name: str = Field(default="notekeeper-mcp")
+    git_author_email: str = Field(default="notekeeper@localhost")
+
+    log_level: str = Field(default="INFO")
+
+
+def load_settings() -> Settings:
+    return Settings()
+```
+Notes:
+* Field names are lower-case because `pydantic-settings` matches `VAULT_ROOT` → `vault_root` case-insensitively. Env names in `.env.example` are therefore upper-case.
+* `extra="ignore"` prevents a stray env var from crashing the service.
+* **Secret hygiene (`AGENTS.md §3`):** never `print()` or `logger.info()` the whole `Settings` object and never log `pg_dsn`. Do not add a `__repr__` hack — just never log it.
+
+### 3. `migrations/001_init.sql`
+Use the schema from `docs/DATABASE.md` §1 verbatim, with `IF NOT EXISTS` added to every statement so re-running is safe (this was verified against a real `pgvector/pgvector:pg17`):
+* `CREATE EXTENSION IF NOT EXISTS vector;`
+* `CREATE TABLE IF NOT EXISTS indexed_files (...)` — `file_path TEXT PRIMARY KEY`, `file_sha256 CHAR(64) NOT NULL`, `mtime_ns BIGINT NOT NULL`, `chunk_count INT NOT NULL`, `indexed_at TIMESTAMPTZ NOT NULL DEFAULT now()`
+* `CREATE TABLE IF NOT EXISTS note_chunks (...)` — including `REFERENCES indexed_files(file_path) ON DELETE CASCADE`, `UNIQUE (file_path, chunk_index)`, `embedding VECTOR(768) NOT NULL`, and the three-weight generated `fts_vector` (`russian` on `heading_path` = A, `russian` on `content` = B, `english` on `content` = C) marked `STORED`
+* the four indexes (`hnsw` cosine on `embedding`, `gin` on `fts_vector`, `gin` on `tags`, `gin` on `outgoing_links`) — wrap each in `CREATE INDEX IF NOT EXISTS`
+
+Facts you can rely on (verified, don't "improve" them): `gen_random_uuid()` needs **no** `pgcrypto` on PG 13+; the generated column is valid as written; `VECTOR(768)` matches `nomic-embed-text-v1.5`.
+
+### 4. `src/notekeeper_mcp/storage/repository.py` (part 1)
+```python
+import hashlib
+from pathlib import Path
+
+import asyncpg
+from pgvector.asyncpg import register_vector
+
+
+async def _init_connection(conn: asyncpg.Connection) -> None:
+    await register_vector(conn)
+
+
+async def create_pool(dsn: str) -> asyncpg.Pool:
+    return await asyncpg.create_pool(dsn, init=_init_connection, min_size=1, max_size=10)
+
+
+async def apply_migrations(pool: asyncpg.Pool, sql_path: Path) -> None:
+    """Execute migrations/001_init.sql. Idempotent: safe to call on every startup."""
+    sql = sql_path.read_text(encoding="utf-8")
+    async with pool.acquire() as conn:
+        await conn.execute(sql)
+
+
+def file_sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+async def get_file_sha256(pool: asyncpg.Pool, file_path: str) -> str | None:
+    row = await pool.fetchrow("SELECT file_sha256 FROM indexed_files WHERE file_path = $1", file_path)
+    return None if row is None else str(row["file_sha256"])
+
+
+async def list_indexed_files(pool: asyncpg.Pool) -> dict[str, str]:
+    rows = await pool.fetch("SELECT file_path, file_sha256 FROM indexed_files")
+    return {str(r["file_path"]): str(r["file_sha256"]) for r in rows}
+
+
+async def delete_file(pool: asyncpg.Pool, file_path: str) -> None:
+    """Removing the parent row cascades to note_chunks (ON DELETE CASCADE)."""
+    async with pool.acquire() as conn:
+        await conn.execute("DELETE FROM indexed_files WHERE file_path = $1", file_path)
+```
+Do **not** hand-write `.sql` execution with `psycopg`; `asyncpg` is the pinned driver and `register_vector` in the pool `init` callback is what makes `VECTOR` params work — without it every insert fails with `unsupported parameter with unknown type`.
+
+### 5. `docker-compose.yml` (Postgres only for now)
+```yaml
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: notekeeper
+      POSTGRES_PASSWORD: notekeeper
+      POSTGRES_DB: notekeeper
+    ports: ["5432:5432"]
+    volumes: ["nk_pg:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U notekeeper -d notekeeper"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  nk_pg:
+```
+Task 018 adds the `notekeeper-mcp` and `notekeeper-bot` services to this same file — leave the file open-ended, do not invent them here.
+
+### 6. `.env.example`
+```
+VAULT_ROOT=./vault
+PG_DSN=postgresql://notekeeper:notekeeper@127.0.0.1:5432/notekeeper
+EMBED_BASE_URL=http://127.0.0.1:6970
+EMBED_MODEL=nomic-embed-text-v1.5
+MCP_HOST=0.0.0.0
+MCP_PORT=7700
+GIT_SYNC_INTERVAL_SEC=300
+GIT_REMOTE_NAME=origin
+GIT_BRANCH=main
+LOG_LEVEL=INFO
+```
+Copy to `.env` locally. `.env` is already git-ignored by task 001.
+
+### 7. Run it
+```bash
+docker compose up -d postgres
+export NK_TEST_PG_DSN=postgresql://notekeeper:notekeeper@127.0.0.1:5432/notekeeper
+```
+All Postgres-dependent tests in tasks 006–013 use `NK_TEST_PG_DSN` and **skip with a clear reason when it is unset**, so `uv run pytest -m "not eval"` still passes on a machine without Docker.
+
+Test gating pattern (use it verbatim in every DB test file):
+```python
+import os
+import pytest
+
+DSN = os.getenv("NK_TEST_PG_DSN", "")
+pytestmark = pytest.mark.skipif(not DSN, reason="NK_TEST_PG_DSN is not set (start `docker compose up -d postgres`)")
+```
+
+## Unit / Integration Tests to Write
+`tests/mcp/test_006_config.py` (no DB):
+1. `test_settings_read_env_vars` — set `VAULT_ROOT`/`PG_DSN`/`MCP_PORT` via monkeypatch, assert values.
+2. `test_settings_ignore_unknown_env` — an unrelated env var does not raise.
+3. `test_defaults_match_documented_values` — `embed_model == "nomic-embed-text-v1.5"`, `git_sync_interval_sec == 300`.
+4. `test_file_sha256_matches_hashlib` — known vector.
+
+`tests/mcp/test_006_schema.py` (DB-gated):
+5. `test_apply_migrations_is_idempotent` — call `apply_migrations` twice, no error.
+6. `test_generated_fts_vector_is_populated` — insert a file + chunk with Russian content and assert `fts_vector` is not null (proves the `STORED` generated column works).
+7. `test_delete_file_cascades_to_chunks` — after `delete_file`, `SELECT count(*) FROM note_chunks WHERE file_path=$1` is 0 (verified behaviour).
+8. `test_vector_column_accepts_list_of_floats` — insert `list[float]` of length 768 through `asyncpg` and read it back.
+9. `test_embedding_dimension_is_enforced` — a 767-length list raises (documents `VECTOR(768)`).
+10. `test_unique_file_path_chunk_index_constraint` — duplicate `(file_path, chunk_index)` raises `asyncpg.UniqueViolationError`.
+
+## Definition of Done (Verification Commands)
+```bash
+docker compose up -d postgres
+uv run ruff check . && uv run ruff format --check .
+uv run mypy src tests
+uv run lint-imports
+export NK_TEST_PG_DSN=postgresql://notekeeper:notekeeper@127.0.0.1:5432/notekeeper
+uv run pytest tests/mcp/test_006_config.py tests/mcp/test_006_schema.py -v
+uv run pytest -m "not eval"
+```
