@@ -131,3 +131,40 @@ uv run lint-imports
 uv run pytest tests/core/test_003_path_jail.py -v
 uv run pytest -m "not eval"
 ```
+
+## Result
+
+Completed. `resolve_vault_path` now proves any tool path lives inside `VAULT_ROOT`:
+raises `PathEscapeError` (`code == PATH_ESCAPE`) for empty input, absolute paths, any `..`
+segment, blocked `.git`/`.obsidian`/`.trash` segments, symlink escapes, and non-`.md` input when
+`require_md=True`; returns an absolute resolved `Path`. `normalize_vault_root` resolves and
+requires an existing directory; `to_vault_relative` returns the POSIX forward-slash PG/Git key.
+
+* `src/notekeeper_core/path_jail.py` — 75 lines, imports `pathlib` and `notekeeper_core.models`
+  only. The "core has no I/O dependencies" contract stays KEPT.
+* Rejection order is raw → absolute → segments → suffix → resolve/is_relative_to; the blocked
+  segment check therefore fires before the `.md` rule (asserted in both `require_md` modes).
+* `to_vault_relative` converts the `relative_to()` `ValueError` into `PathEscapeError`, honouring
+  the task's "never raise a bare `ValueError` for path problems" rule (the guide's snippet let it
+  escape). `resolve()` is never `strict=True`, so `create_note` can resolve not-yet-existing paths.
+* `tests/core/test_003_path_jail.py` — all 17 required cases (3 of them parametrized → 20 test
+  runs): nested/`.`-prefixed/`//`/backslash/Cyrillic happy paths, both traversal forms, absolute,
+  the three blocked segments, a real symlink pointing outside the vault, empty+whitespace,
+  `notes.txt` (rejected) vs `require_md=False` (allowed), non-existent root and plain-file root,
+  and a non-existent `New/Draft.md` that must resolve.
+
+```text
+$ uv run ruff check . && uv run ruff format --check .
+All checks passed!
+20 files already formatted
+$ uv run mypy src tests
+Success: no issues found in 13 source files
+$ uv run lint-imports
+core has no I/O dependencies KEPT
+bot and mcp are isolated KEPT
+Contracts: 2 kept, 0 broken.
+$ uv run pytest tests/core/test_003_path_jail.py -v
+20 passed
+$ uv run pytest -m "not eval"
+40 passed
+```

@@ -65,7 +65,7 @@ No other task touches more than 3 *source* modules, and no task mixes two unrela
 | :-- | :-- | :-- | :-- | :-- |
 | 001 | [001-uv-workspace-scaffold.md](001-uv-workspace-scaffold.md) | [x] | — | `uv` workspace, ruff/mypy/pytest/import-linter config, three isolated packages under `src/`. |
 | 002 | [002-core-models-and-errors.md](002-core-models-and-errors.md) | [x] | 001 | Pydantic domain models and the `ToolError` hierarchy (Layer 0, zero I/O). |
-| 003 | [003-core-path-jail.md](003-core-path-jail.md) | [ ] | 002 | `resolve_vault_path`: `.resolve()` + `is_relative_to`, dot-dir blocklist, symlink safety. |
+| 003 | [003-core-path-jail.md](003-core-path-jail.md) | [x] | 002 | `resolve_vault_path`: `.resolve()` + `is_relative_to`, dot-dir blocklist, symlink safety. |
 | 004 | [004-core-markdown-chunker.md](004-core-markdown-chunker.md) | [ ] | 002 | Fence-aware H1–H3 chunker, heading breadcrumbs, frontmatter/`#tags`/`[[wikilinks]]`. |
 | 005 | [005-core-section-patcher-and-diff.md](005-core-section-patcher-and-diff.md) | [ ] | 002, 004 | `extract/append/replace_section` + `build_unified_diff`; explicit ambiguity rule. |
 
