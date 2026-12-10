@@ -1,4 +1,6 @@
-"""Heading-aware Markdown chunker. Layer 0 - stdlib only, no filesystem access.
+"""Heading-aware Markdown parsing: chunker plus the shared ATX heading scanner.
+
+Layer 0 - stdlib only, no filesystem access.
 
 ponytail: ATX headings only; upgrade path = handle setext `=`/`-` underline lines
 if users start authoring setext notes.
@@ -28,6 +30,54 @@ class _Section:
     scan_lines: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class HeadingLine:
+    """One ATX heading occurrence, positioned by 0-based line index."""
+
+    index: int
+    level: int
+    text: str
+
+
+def normalise_lines(text: str) -> list[str]:
+    """Strip a BOM and split on any line ending, so callers share line indices."""
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+
+def iter_heading_lines(text: str) -> list[HeadingLine]:
+    """Fence-aware ATX heading scan. Shared by the chunker and the section patcher."""
+    return _scan_headings(normalise_lines(text))
+
+
+def _scan_headings(lines: list[str]) -> list[HeadingLine]:
+    """`iter_heading_lines` over already-normalised lines; fenced lines never match."""
+    headings: list[HeadingLine] = []
+    fence: tuple[str, int] | None = None
+    for index, line in enumerate(lines):
+        fence_match = _FENCE_RE.match(line)
+        if fence is not None:
+            fence = _closing_fence(fence, fence_match)
+            continue
+        if fence_match is not None:
+            fence = (fence_match.group(2)[0], len(fence_match.group(2)))
+            continue
+        heading = _HEADING_RE.match(line)
+        if heading is not None:
+            headings.append(
+                HeadingLine(index=index, level=len(heading.group(2)), text=heading.group(3))
+            )
+    return headings
+
+
+def _closing_fence(fence: tuple[str, int], match: re.Match[str] | None) -> tuple[str, int] | None:
+    """A closing run must use the same char and be at least as long as the opener."""
+    if match is None or match.group(2)[0] != fence[0] or len(match.group(2)) < fence[1]:
+        return fence
+    return None
+
+
 def note_title(file_path: str) -> str:
     """Breadcrumb root: the file stem without the .md suffix."""
     return Path(file_path).stem
@@ -35,46 +85,39 @@ def note_title(file_path: str) -> str:
 
 def chunk_markdown(file_path: str, text: str) -> list[NoteChunk]:
     """Split a note into H1-H3 sections with breadcrumbs, tags and links."""
-    lines = _normalise(text)
+    lines = normalise_lines(text)
     frontmatter, body = _split_frontmatter(lines)
     file_tags = _frontmatter_tags(frontmatter)
     title = note_title(file_path)
+    # `_scan_headings` is fence-aware, so a `#` line inside a code block never splits.
+    headings = {h.index: h for h in _scan_headings(body) if h.level <= _MAX_SPLIT_LEVEL}
 
     stack: list[tuple[int, str]] = []
     sections: list[_Section] = []
     current = _Section(heading_path=title)
     fence: tuple[str, int] | None = None
 
-    for line in body:
-        fence_match = _FENCE_RE.match(line)
-        if fence is not None:
-            current.lines.append(line)
-            if (
-                fence_match is not None
-                and fence_match.group(2)[0] == fence[0]
-                and len(fence_match.group(2)) >= fence[1]
-            ):
-                fence = None
-            continue
-        if fence_match is not None:
-            fence = (fence_match.group(2)[0], len(fence_match.group(2)))
-            current.lines.append(line)
-            continue
-
-        heading = _HEADING_RE.match(line)
-        if heading is None or len(heading.group(2)) > _MAX_SPLIT_LEVEL:
+    for index, line in enumerate(body):
+        heading = headings.get(index)
+        if heading is not None:
+            if _has_content(current):
+                sections.append(current)
+            while stack and stack[-1][0] >= heading.level:
+                stack.pop()
+            stack.append((heading.level, heading.text))
+            current = _Section(heading_path=" > ".join(title for _, title in stack))
             current.lines.append(line)
             current.scan_lines.append(line)
             continue
 
-        if _has_content(current):
-            sections.append(current)
-        level = len(heading.group(2))
-        while stack and stack[-1][0] >= level:
-            stack.pop()
-        stack.append((level, heading.group(3)))
-        current = _Section(heading_path=" > ".join(title for _, title in stack))
         current.lines.append(line)
+        fence_match = _FENCE_RE.match(line)
+        if fence is not None:
+            fence = _closing_fence(fence, fence_match)
+            continue
+        if fence_match is not None:
+            fence = (fence_match.group(2)[0], len(fence_match.group(2)))
+            continue
         current.scan_lines.append(line)
 
     if _has_content(current):
@@ -110,12 +153,6 @@ def _render(lines: list[str]) -> str:
     while end > start and not lines[end - 1].strip():
         end -= 1
     return "\n".join(lines[start:end])
-
-
-def _normalise(text: str) -> list[str]:
-    if text.startswith("\ufeff"):
-        text = text[1:]
-    return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
 
 def _split_frontmatter(lines: list[str]) -> tuple[list[str], list[str]]:

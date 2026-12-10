@@ -131,3 +131,39 @@ uv run pytest tests/core/test_005_section_patcher.py -v
 uv run pytest -m "not eval"
 ```
 Phase 1 is complete only when all four `AGENTS.md §4` checks pass **and** the chunker tests from task 004 are still green.
+
+## Result
+
+**Status:** DONE — `src/notekeeper_core/section_patcher.py` (143 lines, stdlib + `notekeeper_core`)
+with `tests/core/test_005_section_patcher.py` (22 tests, all 22 cases from the guide).
+`markdown_ast.py` grew 183 → 220 lines: it now exports `HeadingLine`, `normalise_lines` and
+`iter_heading_lines`, and `chunk_markdown` consumes the shared fence-aware scan.
+
+**Gate (all green):**
+```
+uv run ruff check . && uv run ruff format --check .   All checks passed! / 24 files already formatted
+uv run mypy src tests                                Success: no issues found in 17 source files
+uv run lint-imports                                  Contracts: 2 kept, 0 broken. (core has no I/O: KEPT)
+uv run pytest tests/core/test_004_markdown_chunker.py -v    27 passed   (refactor guard, run first)
+uv run pytest tests/core/test_005_section_patcher.py -v     22 passed
+uv run pytest -m "not eval"                                 89 passed
+```
+
+**Decisions / deviations worth knowing:**
+* `normalise_lines` became public (was `_normalise`) because the patcher must agree with the
+  chunker on line indices; `iter_heading_lines(text)` is the documented wrapper, while the chunker
+  calls the private `_scan_headings(lines)` so it can reuse indices relative to the frontmatter-stripped
+  body instead of normalising twice. Fence closing moved into `_closing_fence` and is now shared by
+  all three call sites.
+* Diff markers carry no space: `difflib` emits `-old` / `+new`, not `- old`. The task text said
+  "`- ` prefixed lines"; emitting a space would produce output that `patch`/`git apply` cannot read,
+  so the real format wins and the test asserts `-old` / `+new`.
+* `Section.body` is literal (guide step 4): everything between the heading line and the next
+  heading, blank separator lines included. `full_text` is therefore `"## Status\n\n- item"`-shaped,
+  which is exactly what `read_note(heading=...)` should return.
+* Ambiguity is level-agnostic and case-sensitive as decided in step 3, with the `ponytail:` ceiling
+  comment. Empty/whitespace-only `content` is a no-op for both append functions and clears the body
+  (leaving one blank line) for `replace_section`; no `EmptyContentError` is raised here — that is the
+  MCP layer's call (task 012).
+* `append_to_section` strips the blank separator before the next heading, then re-adds exactly one,
+  so repeated appends never accumulate blank lines.
