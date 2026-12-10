@@ -105,3 +105,33 @@ uv run pytest tests/core/test_004_markdown_chunker.py -v
 uv run pytest -m "not eval"
 ```
 `AGENTS.md` requires 100% unit coverage of chunking in Phase 1 — every list above must exist and pass before task 005 starts.
+
+## Result
+
+**Status:** DONE — `chunk_markdown` / `note_title` implemented in `src/notekeeper_core/markdown_ast.py`
+(183 lines, stdlib + `notekeeper_core.models` only) with `tests/core/test_004_markdown_chunker.py`
+(27 tests). All 25 test cases from the guide are present (cases 9, 22 and 23 are split in two, giving 27).
+
+**Gate (all green):**
+```
+uv run ruff check . && uv run ruff format --check .   All checks passed! / 22 files already formatted
+uv run mypy src tests                                Success: no issues found in 15 source files
+uv run lint-imports                                  Contracts: 2 kept, 0 broken. (core has no I/O: KEPT)
+uv run pytest tests/core/test_004_markdown_chunker.py -q   27 passed
+uv run pytest -m "not eval"                                67 passed
+```
+
+**Decisions / deviations worth knowing:**
+* Fence closing follows step 4 literally: same fence char and closing run length `>=` opening run length.
+  The info string on a *closing* line is not required to be empty, so a fence line inside a shorter fence
+  never closes it and outer fences survive nested inner blocks.
+* `####`+ lines are body: appended verbatim and they do **not** push onto the breadcrumb stack, so an
+  `H4` cannot leak into a later `H3` breadcrumb. The guide was ambiguous here; the test locks the sane reading.
+* The section's own heading line is part of `scan_lines`, so `## #tag` contributes a tag; fence lines are
+  excluded from tag/link scanning but are kept in the chunk body.
+* Frontmatter detection uses `.strip()` on the `---`/`...` sentinels (tolerant of trailing whitespace);
+  an unclosed block is treated as body, never raises.
+* Tags dedupe by `casefold()` keeping the first spelling; empty tags are dropped. Wikilinks are stored bare
+  with whitespace trimmed and deduped preserving first occurrence.
+* `tests/…/test_unicode_headings_and_tags_preserved` carries `# noqa: RUF001` — the Cyrillic body text is the
+  subject of the test, so ruff's confusable-character warning is a false positive there.

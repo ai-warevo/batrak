@@ -1,0 +1,200 @@
+"""Unit tests for the heading-aware Markdown chunker (task 004)."""
+
+from __future__ import annotations
+
+from notekeeper_core.markdown_ast import chunk_markdown, note_title
+from notekeeper_core.models import compute_content_hash
+
+
+def test_root_chunk_uses_file_stem_as_breadcrumb() -> None:
+    chunks = chunk_markdown("Daily/2026-12-11.md", "Loose text before any heading\n")
+
+    assert len(chunks) == 1
+    assert chunks[0].heading_path == "2026-12-11"
+    assert chunks[0].chunk_index == 0
+    assert note_title("Daily/2026-12-11.md") == "2026-12-11"
+
+
+def test_h1_to_h3_each_start_a_chunk() -> None:
+    chunks = chunk_markdown("note.md", "intro\n# A\na\n## B\nb\n### C\nc\n")
+
+    assert [chunk.chunk_index for chunk in chunks] == [0, 1, 2, 3]
+    assert [chunk.heading_path for chunk in chunks] == ["note", "A", "A > B", "A > B > C"]
+
+
+def test_breadcrumb_format_is_title_gt_h2_gt_h3() -> None:
+    chunks = chunk_markdown("note.md", "# Project\n## Status\n### Now\nbody\n")
+
+    assert chunks[-1].heading_path == "Project > Status > Now"
+
+
+def test_h4_does_not_start_a_new_chunk() -> None:
+    chunks = chunk_markdown("note.md", "### C\n#### Deep\ndeep body\n")
+
+    assert len(chunks) == 1
+    assert chunks[0].heading_path == "C"
+    assert "#### Deep" in chunks[0].content
+
+
+def test_hash_inside_fenced_code_block_is_not_a_heading() -> None:
+    text = "## Real\n```python\n# Section\nprint(1)\n```\n"
+
+    chunks = chunk_markdown("note.md", text)
+
+    assert len(chunks) == 1
+    assert "# Section" in chunks[0].content
+    assert "```python" in chunks[0].content
+
+
+def test_hash_inside_fenced_block_is_not_a_tag() -> None:
+    chunks = chunk_markdown("note.md", "## A\n```\n#fake\n```\n")
+
+    assert chunks[0].tags == []
+
+
+def test_tilde_fence_behaves_like_backtick_fence() -> None:
+    chunks = chunk_markdown("note.md", "## A\n~~~\n# NotHeading\n#fake\n~~~\n")
+
+    assert len(chunks) == 1
+    assert "# NotHeading" in chunks[0].content
+    assert chunks[0].tags == []
+
+
+def test_four_backtick_fence_survives_nested_three_backtick_block() -> None:
+    chunks = chunk_markdown("note.md", "## A\n````\n```\nnested\n```\n````\n")
+
+    assert len(chunks) == 1
+    assert "```\nnested\n```" in chunks[0].content
+
+
+def test_frontmatter_is_excluded_from_chunk_bodies() -> None:
+    text = "---\ntags: [idea]\ntitle: X\n---\nbody\n"
+
+    chunks = chunk_markdown("note.md", text)
+
+    assert len(chunks) == 1
+    assert "tags:" not in chunks[0].content
+    assert "title:" not in chunks[0].content
+    assert chunks[0].content == "body"
+
+
+def test_frontmatter_inline_tags_appear_on_every_chunk() -> None:
+    text = "---\ntags: [idea, python]\n---\nbody\n# One\na\n# Two\nb\n"
+
+    chunks = chunk_markdown("note.md", text)
+
+    assert len(chunks) == 3
+    assert all(chunk.tags == ["idea", "python"] for chunk in chunks)
+
+
+def test_frontmatter_block_list_tags_parsed() -> None:
+    chunks = chunk_markdown("note.md", "---\ntags:\n- idea\n- python\n---\nbody\n")
+
+    assert chunks[0].tags == ["idea", "python"]
+
+
+def test_unclosed_frontmatter_is_treated_as_body() -> None:
+    chunks = chunk_markdown("note.md", "---\ntags: [x]\nbody\n")
+
+    assert len(chunks) == 1
+    assert chunks[0].content.startswith("---")
+
+
+def test_inline_tags_extracted() -> None:
+    chunks = chunk_markdown("note.md", "text #python #mcp\n")
+
+    assert chunks[0].tags == ["python", "mcp"]
+
+
+def test_tag_dedupe_case_insensitive_preserves_first_spelling() -> None:
+    text = "---\ntags: [Python]\n---\n#python and #PYTHON and #python\n"
+
+    chunks = chunk_markdown("note.md", text)
+
+    assert chunks[0].tags == ["Python"]
+
+
+def test_digit_first_hash_is_not_a_tag() -> None:
+    chunks = chunk_markdown("note.md", "#2024 and #123 are not tags\n")
+
+    assert chunks[0].tags == []
+
+
+def test_url_fragment_is_not_a_tag() -> None:
+    chunks = chunk_markdown("note.md", "see https://example.com/#frag for more\n")
+
+    assert chunks[0].tags == []
+
+
+def test_wikilink_with_heading_and_alias_stores_bare_target() -> None:
+    chunks = chunk_markdown("note.md", "Link [[Note#Heading|alias]] and [[Other]]\n")
+
+    assert chunks[0].outgoing_links == ["Note", "Other"]
+    assert chunks[0].tags == []
+
+
+def test_wikilink_inside_fence_is_ignored() -> None:
+    chunks = chunk_markdown("note.md", "## A\n```\n[[Hidden]]\n```\n")
+
+    assert chunks[0].outgoing_links == []
+
+
+def test_inline_code_span_hash_is_not_a_tag() -> None:
+    chunks = chunk_markdown("note.md", "text `#secret` here\n")
+
+    assert chunks[0].tags == []
+
+
+def test_setext_heading_is_not_split() -> None:
+    chunks = chunk_markdown("note.md", "Title\n=====\nbody\n")
+
+    assert len(chunks) == 1
+    assert chunks[0].heading_path == "note"
+    assert "=====" in chunks[0].content
+
+
+def test_heading_with_empty_body_yields_heading_line_only() -> None:
+    chunks = chunk_markdown("note.md", "# Only\n")
+
+    assert len(chunks) == 1
+    assert chunks[0].content == "# Only"
+
+
+def test_content_hash_matches_compute_content_hash() -> None:
+    chunk = chunk_markdown("note.md", "## A\nbody\n")[0]
+
+    assert chunk.content_hash == compute_content_hash(chunk.heading_path, chunk.content)
+
+
+def test_crlf_input_normalised() -> None:
+    chunks = chunk_markdown("note.md", "# A\r\nbody\r\n")
+
+    assert chunks[0].content == "# A\nbody"
+
+
+def test_bom_stripped() -> None:
+    chunks = chunk_markdown("note.md", "\ufeff# A\nbody\n")
+
+    assert chunks[0].heading_path == "A"
+    assert chunks[0].content == "# A\nbody"
+
+
+def test_blank_document_returns_no_chunks() -> None:
+    assert chunk_markdown("note.md", "") == []
+    assert chunk_markdown("note.md", "   \n\n") == []
+
+
+def test_unicode_headings_and_tags_preserved() -> None:
+    # Deliberately Cyrillic: RUF001's confusable-char warning is the point here.
+    chunks = chunk_markdown("note.md", "## Статус\nтекст #проект\n")  # noqa: RUF001
+
+    assert chunks[0].heading_path == "Статус"
+    assert chunks[0].tags == ["проект"]
+
+
+def test_indented_hash_is_not_a_heading() -> None:
+    chunks = chunk_markdown("note.md", "    # not heading\nbody\n")
+
+    assert len(chunks) == 1
+    assert chunks[0].heading_path == "note"
+    assert "    # not heading" in chunks[0].content
