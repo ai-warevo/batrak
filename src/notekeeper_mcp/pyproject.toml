@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "notekeeper-mcp"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "notekeeper-core",
+    "mcp>=2.3,<3",
+    "asyncpg>=0.32,<1",
+    "pgvector>=0.5,<1",
+    "httpx>=0.29,<1",
+    "watchdog>=7.1,<8",
+    "pydantic-settings>=2.16,<3",
+    "uvicorn>=0.56,<1",
+    "prometheus-client>=0.21,<1",
+]
+
+[tool.setuptools]
+packages = ["notekeeper_mcp"]
+
+[tool.setuptools.package-dir]
+notekeeper_mcp = "."

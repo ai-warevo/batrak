@@ -196,3 +196,34 @@ uv run pytest -m "not eval"
 ```
 `uv run lint-imports` must print `Contracts: 2 kept, 0 broken.`
 If `ruff format --check .` fails, run `uv run ruff format .` once, then re-check (formatting is not something to hand-fix).
+
+## Result
+
+Completed. The workspace syncs and all four gate commands pass on a clean checkout.
+
+* `pyproject.toml` — workspace root (members `src/notekeeper_{core,mcp,bot}`, `tool.uv.sources`,
+  dev group), ruff/mypy/pytest/import-linter config. `extend-exclude = ["todo"]` was added because
+  ruff 0.17 also formats Python fences inside Markdown: without it, `ruff format --check .` rewrote
+  all 18 planning documents. Planning docs are not source, so they stay out of the formatter.
+* Three packages install as editable workspace members: `notekeeper_core.__file__`,
+  `notekeeper_mcp.__file__` and `notekeeper_bot.__file__` all resolve under `src/`.
+* `tests/core/test_001_workspace.py` — 4 harness tests. `test_pytest_asyncio_auto_mode` awaits
+  `asyncio.sleep(0)` so it stays an honest async test (ruff `ASYNC100` rejects an `async def`
+  with no `await`).
+* import-linter contracts were probed, not just observed green: adding `import httpx` to
+  `notekeeper_core` and `import notekeeper_bot` to `notekeeper_mcp` each turned the matching
+  contract BROKEN; both probes were reverted.
+
+```text
+$ uv run ruff check . && uv run ruff format --check .
+All checks passed!
+16 files already formatted
+$ uv run mypy src tests
+Success: no issues found in 9 source files
+$ uv run lint-imports
+core has no I/O dependencies KEPT
+bot and mcp are isolated KEPT
+Contracts: 2 kept, 0 broken.
+$ uv run pytest -m "not eval"
+4 passed
+```

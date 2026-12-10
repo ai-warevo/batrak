@@ -1,0 +1,74 @@
+[project]
+name = "obsi-note-o-keeper"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "notekeeper-core",
+    "notekeeper-mcp",
+    "notekeeper-bot",
+]
+
+[tool.uv.workspace]
+members = ["src/notekeeper_core", "src/notekeeper_mcp", "src/notekeeper_bot"]
+
+[tool.uv.sources]
+notekeeper-core = { workspace = true }
+notekeeper-mcp = { workspace = true }
+notekeeper-bot = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17,<1",
+    "mypy>=2.4,<3",
+    "pytest>=9.2,<10",
+    "pytest-asyncio>=1.5,<2",
+    "import-linter>=2.17,<3",
+    "pytest-mock>=3.17,<4",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+# `todo/*.md` are planning documents: ruff 0.17 formats their Python fences, so keep
+# them out of the gate instead of churning 18 design files on the first commit.
+extend-exclude = ["todo"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "A", "C4", "SIM", "RUF", "ANN", "ASYNC", "PT", "TRY", "PERF"]
+ignore = ["E501", "ANN401", "PLR2004", "TRY003", "TRY301", "SIM105"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ANN", "PT001", "PLR2004"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+mypy_path = "src"
+packages = ["notekeeper_core", "notekeeper_mcp", "notekeeper_bot"]
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = ["watchdog.*", "pgvector.*", "aiogram.*", "langgraph.*", "langgraph.checkpoint.*", "psycopg_pool.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["eval: live model regression tests against :6969"]
+
+[tool.importlinter]
+root_packages = ["notekeeper_core", "notekeeper_mcp", "notekeeper_bot"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "core has no I/O dependencies"
+type = "forbidden"
+source_modules = ["notekeeper_core"]
+forbidden_modules = ["asyncpg", "psycopg", "psycopg_pool", "mcp", "aiogram", "langgraph", "watchdog", "httpx", "httpx2", "openai", "uvicorn", "notekeeper_mcp", "notekeeper_bot"]
+
+[[tool.importlinter.contracts]]
+name = "bot and mcp are isolated"
+type = "independence"
+modules = ["notekeeper_mcp", "notekeeper_bot"]

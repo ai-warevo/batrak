@@ -71,3 +71,12 @@ data/
 
 # Local runtime config (copy of config.json.example, contains secrets)
 /config.json
+
+# Python / uv
+.venv/
+__pycache__/
+*.pyc
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+*.egg-info/
