@@ -157,3 +157,54 @@ uv run pytest tests/mcp/test_009_indexer.py -v
 uv run pytest -m "not eval"
 ```
 Phase-2 acceptance criterion to confirm by hand: after editing one section of one indexed note, the embedding server is called for **one** chunk only (observable via the fake-embedder call-count test #5).
+
+## Result
+
+**Status:** DONE — new `src/notekeeper_mcp/indexer/` package (`__init__.py` + `watcher.py`, 258 lines,
+inside the ≤ 260 budget) and `tests/mcp/test_009_indexer.py` (17 tests: 3 pure + 14 DB-gated).
+`iter_vault_files`, `ScanReport`, `VaultIndexer` (`reindex_file` / `remove_file` /
+`reconcile_startup`) and `WatcherService` all live in `watcher.py`; no module split was needed.
+
+**Gate (all green, live `pgvector/pgvector:pg17` on `127.0.0.1:5432`):**
+```
+uv run ruff check . && uv run ruff format --check .   All checks passed! / 37 files already formatted
+uv run mypy src tests                                Success: no issues found in 30 source files
+uv run lint-imports                                  Contracts: 2 kept, 0 broken.
+NK_TEST_DB_DSN=... uv run pytest tests/mcp/test_009_indexer.py -v   17 passed
+uv run pytest -m "not eval"                          118 passed, 49 skipped   (no NK_TEST_DB_DSN)
+NK_TEST_DB_DSN=... uv run pytest -m "not eval"       167 passed
+```
+
+**Decisions / deviations worth knowing:**
+* Debouncing is asserted on **`reindex_file` invocations**, not on embedder batches: a `_CountingIndexer`
+  subclass counts calls. Mutation check: deleting the "cancel the pending timer" lines yields ~9 duplicate
+  re-indexes but only one extra embedder call — the duplicates are skipped by the file-hash guard before
+  the embedder is reached, so a batch count cannot see the bug. The test now fails on that mutation; the
+  source was then restored byte-identically and re-ran green. Two more mutation checks: dropping the
+  handler's exclusion check fails `test_watcher_ignores_non_md_and_excluded_dirs`, and dropping the
+  `reindex_file` hash skip fails `test_reindex_file_embeds_only_new_file_chunks`.
+* The watchdog handler shares `_is_excluded()` with `iter_vault_files`. The guide's handler has no
+  exclusion check, so `delete_note`'s `.trash/y.md` (task 011) would have been indexed and resurrected in
+  search results — exactly what §3/§2 forbids.
+* Renames: `watchdog` reports a rename as a single `on_moved` event, so **both** `src_path` (→ delete) and
+  `dest_path` (→ re-index) are emitted. Forwarding only `src_path` as sketched in the guide would drop a
+  renamed note from the index until the next startup scan. Added `test_watcher_reindexes_renamed_note`
+  (the 17th test, beyond the 16 listed).
+* One re-index task decides reindex-vs-remove from `Path.is_file()` at fire time instead of from the event
+  type: a 300 ms window can collapse a delete and a write for the same path, and only the disk knows which
+  one won.
+* `Path.read_bytes()` + `stat()` live in `_read_bytes_and_mtime` and are awaited via `asyncio.to_thread`
+  (ruff `ASYNC240` rejects them inline); the startup scan reuses the helper, so a large vault never blocks
+  the event loop.
+* Packaging fix outside the listed files: `src/notekeeper_mcp/pyproject.toml` had
+  `packages = ["notekeeper_mcp"]`, so `uv build` produced a wheel **without** `storage/` and would also
+  have dropped the new `indexer/` — the artefact cannot import `notekeeper_mcp.storage`, which would break
+  the task-019 image. The explicit list now names both subpackages; verified by listing the built wheel.
+* Known ceiling, deliberately not fixed here: two fires for the same path more than `DEBOUNCE_SEC` apart
+  (e.g. while a slow embedding request is in flight) can re-index that file twice concurrently. The later
+  commit wins and the next event or startup scan heals it; a per-path lock belongs with the mutator locks
+  in task 011, not in the indexer.
+* `reconcile_startup` counts `reindexed += int(await reindex_file(...))`; a file that vanishes between the
+  hash pass and its re-index lands in `scanned` only, so `reindexed + unchanged` need not equal `scanned`.
+* Task 012 must call `reconcile_startup()` **before** `WatcherService.start()`: that ordering is what keeps
+  the observer's first events from racing a half-populated index. It is documented in the module docstring.
