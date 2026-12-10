@@ -137,4 +137,51 @@ git status --short                                           # no .hypothesis/
 `ruff` runs `B`/`SIM`/`RUF` on this file too — a `lambda` inside `.map()` is fine, a bare `assert` is fine.
 
 ## Result
-**Status:** TODO
+
+**Status:** DONE — 11 Hypothesis properties in `tests/core/test_005b_property_based.py` (225 lines,
+one per case in steps 4–5), `hypothesis` 6.170.40 as a dev-only dependency, `.hypothesis/` ignored,
+and the new `AGENTS.md` §5 rule. The whole file runs in **2.7 s** at `max_examples=200` with
+`deadline=None` and `print_blob=True`.
+
+**The properties earned their keep — two real defects found and fixed:**
+1. `resolve_vault_path` on a path containing a NUL byte raised a bare `ValueError` out of
+   `Path.resolve()` (`lstat: embedded null character in path`), which the tool layer would have
+   reported as `UNEXPECTED` instead of a path-escape. `_reject_raw` now rejects it as
+   `PathEscapeError` (`path_jail.py`, +4 lines).
+2. `_WIKILINK_RE` allowed `[` inside a link target, so `[[[[x]]` produced the link `[[x` — delimiters
+   included — in `outgoing_links`. The character class is now `[^\[\]|#]+` (`markdown_ast.py`, one
+   line). The 89 pre-existing example tests (004/005) still pass unchanged.
+
+**Gate (all green):**
+```
+uv run pytest tests/core/test_005b_property_based.py -q   11 passed in 2.66 s
+uv run ruff check . && uv run ruff format --check .      All checks passed! / 25 files already formatted
+uv run mypy src tests                                    Success: no issues found in 18 source files
+uv run lint-imports                                      Contracts: 2 kept, 0 broken.
+uv run pytest -m "not eval"                              100 passed
+git status --short                                       no .hypothesis/ (git check-ignore: .gitignore:83)
+```
+
+**Decisions / deviations worth knowing:**
+* The three fixture-using properties pass their generated argument **by keyword**
+  (`@given(raw=_ANY_TEXT)`). Positional `@given` arguments bind to the *last* positional parameters,
+  so `@given(_ANY_TEXT)` next to `tmp_path_factory` was bound to the fixture and pytest failed with
+  `fixture 'raw' not found`. `tmp_path_factory` (session-scoped) is used instead of `tmp_path`
+  because Hypothesis fails the `function_scoped_fixture` health check for function-scoped fixtures.
+* Diff reversibility builds **one full-context hunk**: `context=len(old.splitlines()) +
+  len(new.splitlines()) + 1`. The replay helper from the guide cannot rebuild lines outside a 3-line
+  context window — a diff never contains them — so with the default context the assertion is false
+  for any note with more than three unchanged lines between changes. With full context both sides
+  reconstruct exactly, which is the invariant worth pinning. The `iff` on `splitlines()` is kept as
+  written, so a trailing-newline-only change still yields `""`.
+* The CRLF twin is built from the LF-normalised text (`\r\n`/`\r` → `\n`, then `\n` → `\r\n`).
+  Naively replacing `\n` in raw text turns an existing `\r\n` into `\r\r\n` — an extra blank
+  line — so the comparison would fail for textual reasons rather than chunker reasons.
+* `test_chunk_invariants_hold` feeds `_BODY_TEXT` (`"intro\n" + text`), not raw text. A text opening
+  with `---` is frontmatter, and the hand-rolled `tags:` reader deliberately keeps `tags: a b` as one
+  tag containing a space; "no tag contains whitespace" is a guarantee of the `#tag` scanner, not of
+  user-written frontmatter. Line 0 is therefore never `---`, and the property still fuzzes the whole
+  body.
+* `_notes()` generates 1–4 unique H2 sections with word bodies (no `#`, no blank line, so a body can
+  never open a heading or empty its section) and targets the **middle** heading, so 3–4 section notes
+  exercise a section with a sibling on both sides.

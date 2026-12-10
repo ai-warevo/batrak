@@ -18,7 +18,8 @@ from notekeeper_core.models import NoteChunk
 _HEADING_RE = re.compile(r"^( {0,3})(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
 _FENCE_RE = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
 _TAG_RE = re.compile(r"(?<![\w/#])#([^\W\d_][\w\-/]*)")
-_WIKILINK_RE = re.compile(r"\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]")
+# `[` is excluded too: without it `[[[[x]]` yields the link target `[[x` (task 005b).
+_WIKILINK_RE = re.compile(r"\[\[([^\[\]|#]+)(?:[#|][^\]]*)?\]\]")
 _CODE_SPAN_RE = re.compile(r"`+[^`]*`+")
 _MAX_SPLIT_LEVEL = 3
 

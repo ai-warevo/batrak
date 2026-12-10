@@ -23,6 +23,10 @@ def normalize_vault_root(raw: str | Path) -> Path:
 def _reject_raw(raw: str) -> None:
     if not raw or not raw.strip():
         raise PathEscapeError("Path must not be empty.")
+    # A NUL byte makes Path.resolve() raise a bare ValueError, which the tool layer
+    # would surface as UNEXPECTED instead of a path-escape (found by task 005b).
+    if "\x00" in raw:
+        raise PathEscapeError("Path must not contain NUL bytes.", path=raw)
 
 
 def resolve_vault_path(vault_root: Path, raw: str, *, require_md: bool = True) -> Path:

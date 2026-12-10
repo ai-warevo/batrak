@@ -72,7 +72,7 @@ No other task touches more than 3 *source* modules, and no task mixes two unrela
 | 003 | [003-core-path-jail.md](003-core-path-jail.md) | [x] | 002 | `resolve_vault_path`: `.resolve()` + `is_relative_to`, dot-dir blocklist, symlink safety. |
 | 004 | [004-core-markdown-chunker.md](004-core-markdown-chunker.md) | [x] | 002 | Fence-aware H1–H3 chunker, heading breadcrumbs, frontmatter/`#tags`/`[[wikilinks]]`. |
 | 005 | [005-core-section-patcher-and-diff.md](005-core-section-patcher-and-diff.md) | [x] | 002, 004 | `extract/append/replace_section` + `build_unified_diff`; explicit ambiguity rule. |
-| 005b | [005b-core-property-based-tests.md](005b-core-property-based-tests.md) | [ ] | 002, 003, 004, 005 | Hypothesis property suite: totality + round-trip invariants for the chunker, path jail, patcher and diff; adds the `AGENTS.md §5` rule. |
+| 005b | [005b-core-property-based-tests.md](005b-core-property-based-tests.md) | [x] | 002, 003, 004, 005 | Hypothesis property suite: totality + round-trip invariants for the chunker, path jail, patcher and diff; adds the `AGENTS.md §5` rule. |
 
 ## Phase 2 — Storage, embeddings, indexer & Git sync (`notekeeper_mcp` core)
 

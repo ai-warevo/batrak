@@ -36,3 +36,12 @@ Before considering any phase complete, run and pass all four checks:
 2. `uv run mypy src tests`
 3. `uv run lint-imports`
 4. `uv run pytest -m "not eval"`
+
+## 5. Property Tests for Pure Code
+Every pure function in `notekeeper_core` that parses, validates, or rewrites text or paths
+(`resolve_vault_path`, `chunk_markdown`, `iter_heading_lines`, `extract_section`,
+`append_to_section`, `replace_section`, `build_unified_diff`, and anything added later) MUST ship at
+least one Hypothesis property in `tests/core/test_005b_property_based.py` (or an adjacent
+`tests/core/test_property_*.py` once that file exceeds 300 lines) asserting **totality** (no exception
+on arbitrary input) or a **round-trip** invariant. Example-based tests alone are not sufficient for
+this layer. Hypothesis is a dev dependency only — `src/notekeeper_core` must never import it.
