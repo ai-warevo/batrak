@@ -1,6 +1,6 @@
 # MCP Tools Contract
 
-All tools are exposed via `FastMCP` over Streamable HTTP / SSE.
+All tools are exposed via `MCPServer` (mcp 2.x) over Streamable HTTP / SSE.
 **Strict Schema Rule:** Every parameter MUST be a flat primitive (`str`, `int`, `bool`, `Literal`) so `llama.cpp` grammar conversion succeeds in `smlq_sfw`.
 
 ## 1. `search_vault`

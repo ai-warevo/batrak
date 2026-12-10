@@ -64,8 +64,8 @@ async def agent_node(state: BotState) -> dict[str, Any]:
     )
     ...
 ```
-* Use `AsyncOpenAI` (`openai.AsyncOpenAI(base_url=settings.llm_base_url, api_key="local")`) — `llama.cpp` serves an OpenAI-compatible endpoint and requires an api-key field even though it ignores it, so pass a literal `"local"`. Never use a LangChain `ChatModel` wrapper.
-* Trace every call into `llm_traces`: `prompt_tokens`, `completion_tokens` (from `completion.usage`, defaulting to 0 when the server omits them), `latency_ms = int((perf_counter()-started)*1000)`, `tool_calls = ",".join(c.function.name …)`, `step = state["step"] + 1`, `trace_id`, `chat_id`.
+* Use `AsyncOpenAI` (`openai.AsyncOpenAI(base_url=settings.ai_llm_url, api_key="local")`) — `llama.cpp` serves an OpenAI-compatible endpoint and requires an api-key field even though it ignores it, so pass a literal `"local"`. Never use a LangChain `ChatModel` wrapper.
+* Trace every call through the injected `TraceStore` (PostgreSQL `llm_traces`): `prompt_tokens`, `completion_tokens` (from `completion.usage`, defaulting to 0 when the server omits them), `latency_ms = int((perf_counter()-started)*1000)`, `tool_calls = ",".join(c.function.name …)`, `step = state["step"] + 1`, `trace_id`, `chat_id`.
 * Append the assistant message **verbatim** (including `tool_calls`) so the next turn's request prefix matches.
 * Guard `completion.choices[0]` being empty (safety-filtered response) → append `{"role":"assistant","content":"…"}` with a fixed apology string and route to `END`.
 
@@ -105,7 +105,7 @@ payload = {
     "diff": diff_text,                  # unified diff, or "" when unavailable
     "note": "update_section replaces the body of a heading" ,  # short human hint
 }
-decision = interrupt(payload)            # pauses; checkpoint persisted by AsyncSqliteSaver
+decision = interrupt(payload)            # pauses; checkpoint persisted by AsyncPostgresSaver
 ```
 Build the diff with core, **not** by hand:
 1. `body = await bridge.call("read_note", {"path": args["path"], "heading": args.get("heading", "")})`
@@ -143,18 +143,38 @@ return {"messages": results}
 * Catch `json.JSONDecodeError` from a malformed model-emitted argument string and return a tool message `{"content": "ERROR: malformed arguments, provide valid JSON"}` — the model then retries, and the graph does not crash.
 * Do not add a `<vault_note>` wrapper here — the MCP server already framed it (task 012). Wrapping twice breaks the model's understanding of the boundary.
 
-### 7. Checkpointer
+### 7. Checkpointer (PostgreSQL, one pool)
+`langgraph-checkpoint-postgres` 3.x provides `AsyncPostgresSaver`. Build one `psycopg_pool.AsyncConnectionPool` on `settings.db_dsn` in the entrypoint (task 018), open it once, then share it between the checkpointer and `TraceStore`:
 ```python
-async with AsyncSqliteSaver.from_conn_string(settings.checkpoint_db) as saver:
-    graph = build_graph(model, bridge, tracer, settings, saver)
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
+
+pool = AsyncConnectionPool(
+    settings.db_dsn,
+    min_size=1,
+    max_size=10,
+    kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+    open=False,
+)
+await pool.open()
+saver = AsyncPostgresSaver(pool)
+await saver.setup()                 # creates checkpoints/checkpoint_blobs/checkpoint_writes; idempotent
+tracer = TraceStore(pool)
+await tracer.open()                 # creates llm_traces in the same DB
+graph = build_graph(model, bridge, tracer, settings, saver)
+...
+await pool.close()                  # closes both users of the pool
 ```
-`langgraph-checkpoint-sqlite`'s `AsyncSqliteSaver.from_conn_string(...)` is an **async context manager**, not a constructor — `AsyncSqliteSaver(path)` is wrong. Pending reviews must survive a bot restart (NFR-02), which is exactly what the checkpointer provides; the `thread_id` is `str(chat_id)`.
+`AsyncPostgresSaver.from_conn_string(...)` also exists as an async context manager, but the shared-pool form above is preferred: the bot already needs a `psycopg` pool for `llm_traces`, and two pools on one small database is waste. Pending reviews must survive a bot restart (NFR-02), which is exactly what the checkpointer provides; the `thread_id` is `str(chat_id)`.
+
+**Unit-test strategy:** behavior tests use `InMemorySaver` from `langgraph.checkpoint.memory` so `uv run pytest -m "not eval"` stays green without Docker. Only the restart-persistence test is `@pytest.mark.skipif(not os.getenv("NK_TEST_DB_DSN"))` and uses a real `AsyncPostgresSaver`. Production code always gets the PostgreSQL saver; there is no SQLite fallback.
 
 ### 8. Forbidden
 No `notekeeper_mcp`, no `asyncpg`, no direct filesystem access to vault files (all note reads go through `bridge.call("read_note", …)`), no LangChain model classes, no `langgraph.prebuilt.ToolNode` (it re-serialises schemas and breaks the flat-schema guarantee).
 
 ## Unit / Integration Tests to Write
-`tests/bot/test_016_graph.py` — fake model (scripted list of assistant messages), fake bridge, real `AsyncSqliteSaver` on a `tmp_path` file.
+`tests/bot/test_016_graph.py` — fake model (scripted list of assistant messages), fake bridge, `InMemorySaver` for behavior tests, and one DB-gated real `AsyncPostgresSaver` test for restart persistence.
 
 1. `test_safe_tool_call_executes_without_interrupt` — model calls `search_vault`; graph completes; bridge recorded the call.
 2. `test_update_section_interrupts_before_execution` — bridge recorded **no** `update_section` call, and the run result contains `__interrupt__` with the payload.
@@ -171,9 +191,9 @@ No `notekeeper_mcp`, no `asyncpg`, no direct filesystem access to vault files (a
 13. `test_system_prompt_bytes_identical_across_turns` — capture every request the fake model received; all `messages[0]` are byte-identical (no timestamps).
 14. `test_tool_schemas_bytes_identical_across_turns` — same for `tools`.
 15. `test_max_tokens_is_1024` — every request carried `max_tokens == 1024`.
-16. `test_every_llm_step_written_to_llm_traces` — 3 model calls ⇒ 3 rows with distinct `step` values and the right `tool_calls` string.
+16. `test_every_llm_step_reported_to_tracer` — 3 model calls ⇒ the fake tracer recorded 3 rows with distinct `step` values and the right `tool_calls` string (the real PostgreSQL insert is covered by task 015).
 17. `test_malformed_tool_arguments_do_not_crash` — `arguments="{oops"` ⇒ a tool message containing `ERROR:` and the graph continues.
-18. `test_checkpoint_survives_reopen` — interrupt, close the saver, reopen with the same file and `thread_id` ⇒ the pending interrupt is still there (NFR-02).
+18. `test_checkpoint_survives_reopen` — `@db_required`; interrupt, close the pool, open a new pool + `AsyncPostgresSaver` on the same `NK_TEST_DB_DSN` and `thread_id` ⇒ the pending interrupt is still there (NFR-02). Use a unique `thread_id` per test and clean up its rows.
 19. `test_thread_id_is_chat_id` — two different `chat_id`s produce two independent checkpoints.
 
 ## Definition of Done (Verification Commands)

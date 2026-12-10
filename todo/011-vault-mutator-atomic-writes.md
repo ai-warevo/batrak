@@ -142,7 +142,7 @@ Jail-check, then `abs_path.read_text(encoding="utf-8")`; `FileNotFoundError` →
 uv run ruff check . && uv run ruff format --check .
 uv run mypy src tests
 uv run lint-imports
-uv run pytest tests/mcp/test_010_mutator.py -v
+uv run pytest tests/mcp/test_011_mutator.py -v
 uv run pytest -m "not eval"
 ```
 Manual spot-check of the safety rule: `uv run python -c "import pathlib,re,sys; s=pathlib.Path('src/notekeeper_mcp/vault/mutator.py').read_text(); sys.exit(1 if re.search(r'os\.(remove|unlink)|Path\([^)]*\)\.unlink', s) else 0)"` must exit 0 (only `tmp.unlink(missing_ok=True)` on a temp file is permitted, and it must carry its justification comment).

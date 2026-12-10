@@ -1,5 +1,8 @@
 # Database Schema & Hybrid Retrieval
 
+Both processes share a single PostgreSQL 17 database (`pgvector/pgvector:pg17`) addressed by `DB_DSN`.
+`notekeeper_mcp` owns §1; `notekeeper_bot` owns §2 in the same database. SQLite is not used anywhere.
+
 ## 1. PostgreSQL Schema (`migrations/001_init.sql`)
 
 ```sql
@@ -38,21 +41,23 @@ CREATE INDEX idx_chunks_tags      ON note_chunks USING gin (tags);
 CREATE INDEX idx_chunks_links     ON note_chunks USING gin (outgoing_links);
 ```
 
-## 2. Bot SQLite Tracing Schema (`notekeeper_bot`)
+## 2. Bot Tracing Schema (`notekeeper_bot`, same `DB_DSN` database)
 
-Co-located inside the `AsyncSqliteSaver` SQLite database:
+`AsyncPostgresSaver.setup()` (from `langgraph-checkpoint-postgres`) creates the LangGraph
+checkpoint tables (`checkpoints`, `checkpoint_blobs`, `checkpoint_writes`, `checkpoint_migrations`)
+in this database at bot startup. The bot's own `llm_traces` table lives in the same database:
 
 ```sql
 CREATE TABLE IF NOT EXISTS llm_traces (
-    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    id                BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     trace_id          TEXT NOT NULL,
-    chat_id           INTEGER NOT NULL,
+    chat_id           BIGINT NOT NULL,
     step              INTEGER NOT NULL,
     prompt_tokens     INTEGER NOT NULL,
     completion_tokens INTEGER NOT NULL,
     latency_ms        INTEGER NOT NULL,
     tool_calls        TEXT NOT NULL DEFAULT '',
-    created_at        TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE INDEX IF NOT EXISTS idx_llm_traces_trace_id ON llm_traces(trace_id);

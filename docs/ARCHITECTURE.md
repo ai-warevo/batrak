@@ -13,14 +13,14 @@
 * **FR-A2 (Heading-Aware Chunking):** Split `.md` files by `H1`–`H3` headings while preserving heading breadcrumbs (`Title > H2 > H3`), YAML frontmatter, `#tags`, and `[[wikilinks]]`, ignoring `#` inside fenced code blocks.
 * **FR-A3 (Hybrid Retrieval):** Combine `pgvector` cosine similarity (768d) and PostgreSQL `tsvector` full-text search (Russian + English) via Reciprocal Rank Fusion (RRF).
 * **FR-A4 (Granular Markdown Mutations):** Provide `search_vault`, `read_note`, `create_note`, `append_to_note`, `update_section`, and `delete_note`, framing all returned note content in `<vault_note>` tags against prompt injection.
-* **FR-A5 (Local Git Commit + Built-in Background Sync):** Auto-commit every tool mutation locally with caller attribution (`mcp(<X-Client>): <action> <path>`). Run a single async background task inside `notekeeper_mcp` (`GIT_SYNC_INTERVAL_SEC`, default `300s`, disabled if no remote is configured) that acquires `git_lock` and executes `git pull --rebase --autostash` followed by `git push`. On rebase conflict, immediately run `git rebase --abort` and log an `ERROR` without leaving conflict markers in `.md` files.
-* **FR-B1 (Single-User Auth):** Lock `notekeeper_bot` strictly to `ALLOWED_USER_ID`.
+* **FR-A5 (Local Git Commit + Built-in Background Sync):** Auto-commit every tool mutation locally with caller attribution (`mcp(<X-Client>): <action> <path>`). Run a single async background task inside `notekeeper_mcp` (`VAULT_GIT_SYNC_INTERVAL_SEC`, default `300s`, disabled if no remote is configured) that acquires `git_lock` and executes `git pull --rebase --autostash` followed by `git push`. On rebase conflict, immediately run `git rebase --abort` and log an `ERROR` without leaving conflict markers in `.md` files.
+* **FR-B1 (Single-User Auth):** Lock `notekeeper_bot` strictly to the `TG_ALLOWED_USER_IDS` allow-list.
 * **FR-B2 (LangGraph Human-in-the-Loop Review):** Intercept destructive tool calls (`delete_note`, `update_section`) in `notekeeper_bot` using `LangGraph` `interrupt()`. Fetch current section content via `read_note` to render a readable unified diff (`- old` / `+ new`), and present `[✅ Approve]`, `[✏️ Request Changes]`, and `[❌ Cancel]` inline buttons. Resuming with user critique feeds a rejection `ToolMessage` back to `agent_node` to regenerate the diff.
-* **FR-B3 (Step-Level Tracing & Stats):** Record per-step token usage, latency, and tool calls in SQLite (`llm_traces`) and expose a `/stats` summary command in Telegram.
+* **FR-B3 (Step-Level Tracing & Stats):** Record per-step token usage, latency, and tool calls in PostgreSQL (`llm_traces`) and expose a `/stats` summary command in Telegram.
 
 ### Non-Functional Requirements (NFR)
 * **NFR-01 (Latency & Context Budget):** `search_vault` P95 response time < 150 ms; `tools/call` text output capped at ≤ 16 KB to fit an 8,192-token LLM context. Keep `system` prompt and tool definitions static across turns to preserve `llama.cpp` KV-cache hits.
-* **NFR-02 (Concurrency & Persistence):** Safe concurrent access from `notekeeper_bot` and `smlq_sfw` via per-file locks and `git_lock`. `LangGraph` checkpoints persist in SQLite (`AsyncSqliteSaver`) so pending reviews survive bot restarts.
+* **NFR-02 (Concurrency & Persistence):** Safe concurrent access from `notekeeper_bot` and `smlq_sfw` via per-file locks and `git_lock`. `LangGraph` checkpoints persist in PostgreSQL (`AsyncPostgresSaver`) so pending reviews survive bot restarts.
 * **NFR-03 (Observability):** Structured logs with `trace_id` and `/health` endpoints on both services.
 
 ---
@@ -34,15 +34,15 @@ graph TB
 
     subgraph DockerHost [Docker Compose Network]
         subgraph Bot [notekeeper_bot — aiogram 3 + LangGraph]
-            Auth[Outer Middleware: ALLOWED_USER_ID]
-            Graph[LangGraph StateGraph + AsyncSqliteSaver]
-            Traces[(SQLite: Checkpoints + llm_traces)]
+            Auth[Outer Middleware: TG_ALLOWED_USER_IDS]
+            Graph[LangGraph StateGraph + AsyncPostgresSaver]
+            Traces[(PostgreSQL 17: checkpoints + llm_traces)]
             McpClient[MCP HTTP Client]
             Auth --> Graph --> McpClient
             Graph --> Traces
         end
 
-        subgraph MCP [notekeeper_mcp — FastMCP]
+        subgraph MCP [notekeeper_mcp — mcp 2.x MCPServer]
             Transport[Streamable HTTP / SSE Endpoint]
             Tools[Safe Mutation & Search Tools]
             Locks[Per-File Locks + Global git_lock]
@@ -56,6 +56,7 @@ graph TB
 
         DB[(PostgreSQL 17 + pgvector)]
         Vault[(Obsidian Vault .md + .git)]
+        Traces -->|checkpoints + llm_traces| DB
 
         McpClient -->|MCP JSON-RPC 2.0| Transport
         Locks -->|Atomic Write / .trash / Git| Vault
@@ -93,7 +94,7 @@ sequenceDiagram
     Note over B: REVIEW_GATE intercepts destructive mutation
     B->>M: read_note(path="Project.md", heading="Status")
     M-->>B: Current section body
-    B->>B: LangGraph interrupt() -> persist checkpoint in SQLite
+    B->>B: LangGraph interrupt() -> persist checkpoint in PostgreSQL
     B-->>U: Unified Diff (- old / + new)<br/>[✅ Approve] [✏️ Request Changes] [❌ Cancel]
 
     alt Branch 1: Request Changes (iterative refinement)
@@ -130,7 +131,7 @@ sequenceDiagram
 ~~~mermaid
 flowchart TD
     START([__START__]) --> AUTH[AUTH_GATE]
-    AUTH -->|user_id != ALLOWED_USER_ID<br/>silent drop| END([__END__])
+    AUTH -->|user_id not in TG_ALLOWED_USER_IDS<br/>silent drop| END([__END__])
     AUTH -->|authorized| MODEL[MODEL / PLAN<br/>llama.cpp :6969 + llm_traces]
 
     MODEL -->|final text reply| SEND[SEND_REPLY<br/>chunk >4096 chars]
@@ -140,7 +141,7 @@ flowchart TD
     TOOLS --> MODEL
 
     MODEL -->|destructive tool_call<br/>update_section / delete_note| REVIEW[REVIEW_GATE<br/>read_note + unified diff]
-    REVIEW --> INTERRUPT{{"interrupt()<br/>SQLite checkpoint + inline buttons"}}
+    REVIEW --> INTERRUPT{{"interrupt()<br/>PostgreSQL checkpoint + inline buttons"}}
 
     INTERRUPT -->|Approve| TOOLS
     INTERRUPT -->|Request Changes<br/>inject critique ToolMessage| MODEL
@@ -167,7 +168,7 @@ Obsi.Note-O-Keeper/
 │   │   ├── markdown_ast.py            # Heading-aware chunker (H1-H3), frontmatter, tags, [[links]]
 │   │   └── section_patcher.py         # extract_section, append_to_section, replace_section, unified diff
 │   ├── notekeeper_mcp/                # Layer 1 (Server — depends ONLY on notekeeper_core)
-│   │   ├── config.py                  # Pydantic Settings (VAULT_ROOT, PG_DSN, EMBED_URL, GIT_SYNC_*)
+│   │   ├── config.py                  # Pydantic Settings (VAULT_ROOT, DB_DSN, AI_EMBED_URL, VAULT_GIT_SYNC_INTERVAL_SEC)
 │   │   ├── storage/
 │   │   │   ├── repository.py          # asyncpg pool, SHA-256 incremental upsert, RRF hybrid query
 │   │   │   └── embedder.py            # Async HTTP client to :6970 (search_document / search_query)
@@ -176,16 +177,16 @@ Obsi.Note-O-Keeper/
 │   │   │   └── git_sync.py            # Global git_lock, local auto-commit, background pull --rebase / push
 │   │   ├── indexer/
 │   │   │   └── watcher.py             # Startup SHA-256 reconciliation + debounced watchdog monitor
-│   │   └── server.py                  # FastMCP Streamable HTTP / SSE server, X-Client header middleware
+│   │   └── server.py                  # MCPServer Streamable HTTP / SSE server, X-Client header middleware
 │   └── notekeeper_bot/                # Layer 1 (Client — depends ONLY on notekeeper_core)
-│       ├── config.py                  # Pydantic Settings (BOT_TOKEN, ALLOWED_USER_ID, LLM_URL, MCP_URL)
+│       ├── config.py                  # Pydantic Settings (TG_BOT_TOKEN, TG_ALLOWED_USER_IDS, AI_LLM_URL, AI_LLM_MODEL, MCP_URL, DB_DSN)
 │       ├── mcp_bridge.py              # Official MCP HTTP client + tool schema adapter for AsyncOpenAI
-│       ├── tracing.py                 # SQLite llm_traces writer & /stats query helper
+│       ├── tracing.py                 # PostgreSQL llm_traces writer & /stats query helper
 │       ├── graph/
 │       │   ├── state.py               # TypedDict LangGraph state (messages, trace_id, pending_diff)
 │       │   └── workflow.py            # StateGraph: agent_node -> tools_node / review_node (interrupt)
 │       └── telegram/
-│           ├── middleware.py          # Outer auth gate (silent drop if user.id != ALLOWED_USER_ID)
+│           ├── middleware.py          # Outer auth gate (silent drop if user.id not in TG_ALLOWED_USER_IDS)
 │           ├── keyboards.py           # Inline keyboards: [Approve] [Request Changes] [Cancel]
 │           └── handlers.py            # Text/command routers + callback_query resume handlers
 └── tests/
@@ -200,8 +201,8 @@ Obsi.Note-O-Keeper/
 | Package | Allowed Internal Imports | External Libraries |
 | :--- | :--- | :--- |
 | `notekeeper_core` | *(none)* | `pydantic` only |
-| `notekeeper_mcp` | `notekeeper_core` | `mcp`, `asyncpg`, `pgvector`, `httpx`, `watchdog`, `pydantic-settings` |
-| `notekeeper_bot` | `notekeeper_core` | `aiogram`, `langgraph`, `langgraph-checkpoint-sqlite`, `openai`, `mcp`, `pydantic-settings` |
+| `notekeeper_mcp` | `notekeeper_core` | `mcp`, `asyncpg`, `pgvector`, `httpx`, `watchdog`, `pydantic-settings`, `uvicorn` |
+| `notekeeper_bot` | `notekeeper_core` | `aiogram`, `langgraph`, `langgraph-checkpoint-postgres`, `psycopg[binary,pool]`, `openai`, `mcp`, `httpx2`, `pydantic-settings` |
 
 ---
 
@@ -214,8 +215,8 @@ Obsi.Note-O-Keeper/
 4. **Live Watchdog & Git Pull:** `watchdog` listens for `inotify` events (including changes pulled from remote Git by `vault/git_sync.py`), debounces bursts for `300 ms`, and triggers steps 2–3.
 
 ### Flow B: Query & Safe Mutation (Telegram -> LangGraph -> MCP -> Disk)
-1. **Auth Gate (`telegram/middleware.py`):** Every incoming Telegram update passes through outer middleware. If `from_user.id != ALLOWED_USER_ID`, execution returns immediately with zero response.
-2. **Graph Entry (`graph/workflow.py`):** Authorized messages invoke `StateGraph` (`recursion_limit=10`) with `thread_id = str(chat_id)` backed by `AsyncSqliteSaver`.
+1. **Auth Gate (`telegram/middleware.py`):** Every incoming Telegram update passes through outer middleware. If `from_user.id not in TG_ALLOWED_USER_IDS`, execution returns immediately with zero response.
+2. **Graph Entry (`graph/workflow.py`):** Authorized messages invoke `StateGraph` (`recursion_limit=10`) with `thread_id = str(chat_id)` backed by `AsyncPostgresSaver`.
 3. **LLM Step (`agent_node`):** Sends static `system` prompt + flat MCP tool schemas + message history to `llama.cpp` (`:6969`) via `AsyncOpenAI` (`max_tokens=1024`), logging token counts and latency to `llm_traces`.
 4. **Routing & Execution:**
    * *Safe tools (`search_vault`, `read_note`, `create_note`, `append_to_note`):* Routed to `tools_node` -> `mcp_bridge.py` (`X-Client: notekeeper`) -> `notekeeper_mcp` acquires per-file lock, writes atomically, commits locally under `git_lock`, and returns `<vault_note>`-framed text back to `agent_node`.

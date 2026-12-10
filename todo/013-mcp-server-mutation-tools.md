@@ -66,10 +66,10 @@ return summary
 Every mutation path ends up calling `git.commit_paths([rel], f"mcp({client}): {action} {rel}")` inside the mutator (task 011). `action` ∈ `create|append|update|delete`. This exact format is FR-A5 — a test asserts it.
 
 ### 7. Flat-schema rules (repeat, because this is where CI bites)
-All parameters `str`/`int`/`bool` only. `tags_csv: str`, never `tags: list[str]`. No `X | None`. No return-type annotation other than `str` (returning a `BaseModel` makes FastMCP emit a `structuredOutput` schema the C++ client cannot parse). Tool names ≤ 45 chars matching `^[a-z0-9_]{1,45}$`.
+All parameters `str`/`int`/`bool` only. `tags_csv: str`, never `tags: list[str]`. No `X | None`. No return-type annotation other than `str` (returning a `BaseModel` makes `MCPServer` emit a `structuredOutput` schema the C++ client cannot parse). Tool names ≤ 45 chars matching `^[a-z0-9_]{1,45}$`.
 
 ## Unit / Integration Tests to Write
-`tests/mcp/test_013_server_mutations.py` — in-process via `create_connected_server_and_client_session`, with a **real** `tmp_path` vault + real `GitSync`, and a recording fake pool for the Postgres side (full DB coverage comes in task 014).
+`tests/mcp/test_013_server_mutations.py` — in-process via `from mcp import Client; async with Client(mcp) as client: ...` (mcp 2.x), with a **real** `tmp_path` vault + real `GitSync`, and a recording fake pool for the Postgres side (full DB coverage comes in task 014). `CallToolResult` exposes `.content` and `.is_error`.
 
 1. `test_create_note_writes_file_and_commits` — file exists; `git log -1 --format=%s` == `mcp(notekeeper): create Daily/x.md`.
 2. `test_create_note_parses_tags_csv` — `"idea, python ,,mcp"` → three tags in frontmatter, no empties.
@@ -85,7 +85,7 @@ All parameters `str`/`int`/`bool` only. `tags_csv: str`, never `tags: list[str]`
 12. `test_delete_note_moves_to_trash_and_purges_db` — original gone, `.trash/<name>.md` present with identical bytes, fake pool recorded a `delete_file` call, commit subject is `mcp(<client>): delete …`.
 13. `test_delete_note_never_hard_deletes` — assert the note's bytes still exist somewhere under the vault after deletion.
 14. `test_delete_note_missing_file_raises` — `[note_not_found]`.
-15. `test_client_header_used_in_commit` — call with `X-Client: smlq_sfw` context ⇒ commit subject contains `mcp(smlq_sfw):`.
+15. `test_client_header_parsing` — call the `client_id` helper with a fake `ctx.request_context.request` carrying `X-Client: smlq_sfw` ⇒ `"smlq_sfw"`; the real over-HTTP commit-attribution assertion is task 014 test 18 (in-process `Client` has no HTTP request).
 16. `test_concurrent_update_and_append_same_note_are_serialized` — both survive, file is valid Markdown, no torn write.
 17. `test_no_network_git_during_tool_call` — monkeypatch `GitSync._run` to record argv; assert no `push`/`pull` appeared during any mutation (the `AGENTS.md §3` rule).
 
@@ -98,4 +98,4 @@ uv run pytest tests/mcp/test_013_server_mutations.py -v
 uv run pytest -m "not eval"
 awk 'END{print FILENAME, NR}' src/notekeeper_mcp/server.py     # must print <= 300
 ```
-All six contract tools must now be registered; `uv run python -c "import asyncio;from notekeeper_mcp.server import mcp;print([t.name for t in asyncio.run(mcp.list_tools())])"` prints exactly the six names.
+All six contract tools must now be registered; `uv run python -c "import asyncio;from notekeeper_mcp.server import mcp;print([t.name for t in asyncio.run(mcp.list_tools())])"` prints exactly the six names. In mcp 2.x each item also exposes `.input_schema` (snake_case).

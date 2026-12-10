@@ -128,7 +128,7 @@ Call `reconcile_startup()` **before** `WatcherService.start()`. If you start the
 Allowed: `watchdog.events`, `watchdog.observers`, `asyncio`, `pathlib`, `asyncpg`, plus `notekeeper_core.*` and this package's own `storage`/`config` modules. **Forbidden:** `mcp`, `aiogram`, `langgraph`, `httpx` (HTTP belongs in `embedder.py`).
 
 ## Unit / Integration Tests to Write
-`tests/mcp/test_009_indexer.py`. Use `tmp_path` as the vault. Mock the embedder with a fake class returning `[[0.1]*768 for _ in texts]` and counting calls (this is the cleanest way to prove "only changed chunks re-embedded"). DB-gate the Postgres-backed tests with the `NK_TEST_PG_DSN` pattern from task 006; `iter_vault_files` tests need no DB.
+`tests/mcp/test_009_indexer.py`. Use `tmp_path` as the vault. Mock the embedder with a fake class returning `[[0.1]*768 for _ in texts]` and counting calls (this is the cleanest way to prove "only changed chunks re-embedded"). DB-gate the Postgres-backed tests with the `NK_TEST_DB_DSN` pattern from task 006; `iter_vault_files` tests need no DB.
 
 1. `test_iter_vault_files_skips_git_obsidian_and_trash` — create `a.md`, `.git/x.md`, `.obsidian/y.md`, `.trash/z.md`; only `a.md` is yielded.
 2. `test_iter_vault_files_only_md_and_files` — add `note.txt` and a directory named `dir.md/`; neither is yielded.
@@ -149,7 +149,7 @@ Allowed: `watchdog.events`, `watchdog.observers`, `asyncio`, `pathlib`, `asyncpg
 
 ## Definition of Done (Verification Commands)
 ```bash
-export NK_TEST_PG_DSN=postgresql://notekeeper:notekeeper@127.0.0.1:5432/notekeeper
+export NK_TEST_DB_DSN=postgresql://notekeeper:notekeeper_secret_change_me@127.0.0.1:5432/notekeeper
 uv run ruff check . && uv run ruff format --check .
 uv run mypy src tests
 uv run lint-imports

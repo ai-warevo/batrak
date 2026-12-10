@@ -18,7 +18,7 @@ Single outcome: a running Postgres with the exact schema from `docs/DATABASE.md`
 ## Step-by-Step Implementation Guide (Junior-Friendly)
 
 ### 1. Forbidden imports in `notekeeper_mcp`
-`notekeeper_mcp` may import **only** `notekeeper_core` from inside the repo. Importing `notekeeper_bot`, `aiogram`, `langgraph`, or `openai` breaks the `import-linter` contract from task 001. Allowed third-party: `mcp`, `asyncpg`, `pgvector`, `httpx`, `watchdog`, `pydantic-settings`, `uvicorn`.
+`notekeeper_mcp` may import **only** `notekeeper_core` from inside the repo. Importing `notekeeper_bot`, `aiogram`, `langgraph`, or `openai` breaks the `import-linter` contract from task 001. Allowed third-party: `mcp`, `asyncpg`, `pgvector`, `httpx`, `watchdog`, `pydantic-settings`, `uvicorn`. `psycopg`/`psycopg_pool` are bot-only drivers and are forbidden here.
 
 ### 2. `src/notekeeper_mcp/config.py`
 ```python
@@ -32,31 +32,24 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     vault_root: Path = Field(default=Path("./vault"))
-    pg_dsn: str = Field(default="postgresql://notekeeper:notekeeper@127.0.0.1:5432/notekeeper")
+    vault_git_sync_interval_sec: int = Field(default=300)
 
-    embed_base_url: str = Field(default="http://127.0.0.1:6970")
-    embed_model: str = Field(default="nomic-embed-text-v1.5")
+    db_dsn: str = Field(default="postgresql://notekeeper:notekeeper_secret_change_me@127.0.0.1:5432/notekeeper")
+
+    ai_embed_url: str = Field(default="http://127.0.0.1:6970/v1/embeddings")
     embed_timeout_sec: float = Field(default=30.0)
 
     mcp_host: str = Field(default="0.0.0.0")
-    mcp_port: int = Field(default=7700)
-
-    git_sync_interval_sec: int = Field(default=300)
-    git_remote_name: str = Field(default="origin")
-    git_branch: str = Field(default="main")
-    git_author_name: str = Field(default="notekeeper-mcp")
-    git_author_email: str = Field(default="notekeeper@localhost")
-
-    log_level: str = Field(default="INFO")
+    mcp_port: int = Field(default=4242)
 
 
 def load_settings() -> Settings:
     return Settings()
 ```
 Notes:
-* Field names are lower-case because `pydantic-settings` matches `VAULT_ROOT` → `vault_root` case-insensitively. Env names in `.env.example` are therefore upper-case.
+* Field names are lower-case because `pydantic-settings` matches env names case-insensitively: `VAULT_ROOT` → `vault_root`, `DB_DSN` → `db_dsn`, `AI_EMBED_URL` → `ai_embed_url`, `VAULT_GIT_SYNC_INTERVAL_SEC` → `vault_git_sync_interval_sec`. These are exactly the names in `.env.example`; do not invent extra env vars.
 * `extra="ignore"` prevents a stray env var from crashing the service.
-* **Secret hygiene (`AGENTS.md §3`):** never `print()` or `logger.info()` the whole `Settings` object and never log `pg_dsn`. Do not add a `__repr__` hack — just never log it.
+* **Secret hygiene (`AGENTS.md §3`):** never `print()` or `logger.info()` the whole `Settings` object and never log `db_dsn`. Do not add a `__repr__` hack — just never log it.
 
 ### 3. `migrations/001_init.sql`
 Use the schema from `docs/DATABASE.md` §1 verbatim, with `IF NOT EXISTS` added to every statement so re-running is safe (this was verified against a real `pgvector/pgvector:pg17`):
@@ -110,7 +103,7 @@ async def delete_file(pool: asyncpg.Pool, file_path: str) -> None:
     async with pool.acquire() as conn:
         await conn.execute("DELETE FROM indexed_files WHERE file_path = $1", file_path)
 ```
-Do **not** hand-write `.sql` execution with `psycopg`; `asyncpg` is the pinned driver and `register_vector` in the pool `init` callback is what makes `VECTOR` params work — without it every insert fails with `unsupported parameter with unknown type`.
+The note index uses `asyncpg`; `register_vector` in the pool `init` callback is what makes `VECTOR` params work — without it every insert fails with `unsupported parameter with unknown type`. `psycopg` is only the bot-side driver for `AsyncPostgresSaver`/`llm_traces` (tasks 015–016), never the note-index path.
 
 ### 5. `docker-compose.yml` (Postgres only for now)
 ```yaml
@@ -118,13 +111,13 @@ services:
   postgres:
     image: pgvector/pgvector:pg17
     environment:
-      POSTGRES_USER: notekeeper
-      POSTGRES_PASSWORD: notekeeper
-      POSTGRES_DB: notekeeper
-    ports: ["5432:5432"]
+      POSTGRES_USER: ${DB_USER:-notekeeper}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-notekeeper_secret_change_me}
+      POSTGRES_DB: ${DB_NAME:-notekeeper}
+    ports: ["${DB_PORT:-5432}:5432"]
     volumes: ["nk_pg:/var/lib/postgresql/data"]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U notekeeper -d notekeeper"]
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-notekeeper} -d ${DB_NAME:-notekeeper}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -132,44 +125,60 @@ services:
 volumes:
   nk_pg:
 ```
-Task 018 adds the `notekeeper-mcp` and `notekeeper-bot` services to this same file — leave the file open-ended, do not invent them here.
+Task 019 adds the `notekeeper-mcp` and `notekeeper-bot` services to this same file — leave the file open-ended, do not invent them here.
 
 ### 6. `.env.example`
 ```
-VAULT_ROOT=./vault
-PG_DSN=postgresql://notekeeper:notekeeper@127.0.0.1:5432/notekeeper
-EMBED_BASE_URL=http://127.0.0.1:6970
-EMBED_MODEL=nomic-embed-text-v1.5
+# --- Telegram Bot (TG_*) ---
+TG_BOT_TOKEN=1234567890:AAF_replace_with_botfather_token
+TG_ALLOWED_USER_IDS=[123456789,987654321]
+
+# --- Local Inference (AI_*) ---
+# Inside Docker Compose, replace localhost with host.docker.internal
+AI_LLM_URL=http://localhost:6969/v1
+AI_LLM_MODEL=gemma-3-12b-it
+AI_EMBED_URL=http://localhost:6970/v1/embeddings
+
+# --- MCP Server & Transport (MCP_*) ---
 MCP_HOST=0.0.0.0
-MCP_PORT=7700
-GIT_SYNC_INTERVAL_SEC=300
-GIT_REMOTE_NAME=origin
-GIT_BRANCH=main
-LOG_LEVEL=INFO
+MCP_PORT=4242
+MCP_URL=http://localhost:4242/mcp
+
+# --- Obsidian Vault & Git Sync (VAULT_*) ---
+VAULT_ROOT=/path/to/your/obsidian/vault
+VAULT_GIT_SYNC_INTERVAL_SEC=300
+
+# --- Single PostgreSQL 17 + pgvector Database (DB_*) ---
+DB_USER=notekeeper
+DB_PASSWORD=notekeeper_secret_change_me
+DB_NAME=notekeeper
+DB_HOST=localhost
+DB_PORT=5432
+DB_DSN=postgresql://notekeeper:notekeeper_secret_change_me@localhost:5432/notekeeper
 ```
 Copy to `.env` locally. `.env` is already git-ignored by task 001.
 
 ### 7. Run it
 ```bash
 docker compose up -d postgres
-export NK_TEST_PG_DSN=postgresql://notekeeper:notekeeper@127.0.0.1:5432/notekeeper
+export NK_TEST_DB_DSN=postgresql://notekeeper:notekeeper_secret_change_me@127.0.0.1:5432/notekeeper
 ```
-All Postgres-dependent tests in tasks 006–013 use `NK_TEST_PG_DSN` and **skip with a clear reason when it is unset**, so `uv run pytest -m "not eval"` still passes on a machine without Docker.
+All PostgreSQL-dependent tests in tasks 006–016 and 020 use `NK_TEST_DB_DSN` and **skip with a clear reason when it is unset**, so `uv run pytest -m "not eval"` still passes on a machine without Docker.
 
 Test gating pattern (use it verbatim in every DB test file):
 ```python
 import os
 import pytest
 
-DSN = os.getenv("NK_TEST_PG_DSN", "")
-pytestmark = pytest.mark.skipif(not DSN, reason="NK_TEST_PG_DSN is not set (start `docker compose up -d postgres`)")
+DSN = os.getenv("NK_TEST_DB_DSN", "")
+pytestmark = pytest.mark.skipif(not DSN, reason="NK_TEST_DB_DSN is not set (start `docker compose up -d postgres`)")
 ```
 
 ## Unit / Integration Tests to Write
 `tests/mcp/test_006_config.py` (no DB):
-1. `test_settings_read_env_vars` — set `VAULT_ROOT`/`PG_DSN`/`MCP_PORT` via monkeypatch, assert values.
+1. `test_settings_read_env_vars` — set `VAULT_ROOT`/`DB_DSN`/`MCP_PORT` via monkeypatch, assert values.
 2. `test_settings_ignore_unknown_env` — an unrelated env var does not raise.
-3. `test_defaults_match_documented_values` — `embed_model == "nomic-embed-text-v1.5"`, `git_sync_interval_sec == 300`.
+3. `test_defaults_match_documented_values` — `ai_embed_url.endswith("/v1/embeddings")`, `vault_git_sync_interval_sec == 300`, `mcp_port == 4242`.
 4. `test_file_sha256_matches_hashlib` — known vector.
 
 `tests/mcp/test_006_schema.py` (DB-gated):
@@ -186,7 +195,7 @@ docker compose up -d postgres
 uv run ruff check . && uv run ruff format --check .
 uv run mypy src tests
 uv run lint-imports
-export NK_TEST_PG_DSN=postgresql://notekeeper:notekeeper@127.0.0.1:5432/notekeeper
+export NK_TEST_DB_DSN=postgresql://notekeeper:notekeeper_secret_change_me@127.0.0.1:5432/notekeeper
 uv run pytest tests/mcp/test_006_config.py tests/mcp/test_006_schema.py -v
 uv run pytest -m "not eval"
 ```

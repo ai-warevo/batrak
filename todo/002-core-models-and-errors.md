@@ -15,7 +15,7 @@ Single outcome: the shared vocabulary every other layer speaks — `NoteChunk`, 
 
 ### 1. Layer rule (memorize before writing code)
 `src/notekeeper_core/` is **Layer 0**. It may import `pydantic` and Python **stdlib only**.
-* **Forbidden here:** `asyncpg`, `mcp`, `aiogram`, `langgraph`, `watchdog`, `httpx`, `openai`, `uvicorn`. The `import-linter` contract from task 001 fails the build if any of these appear.
+* **Forbidden here:** `asyncpg`, `psycopg`, `psycopg_pool`, `mcp`, `aiogram`, `langgraph`, `watchdog`, `httpx`, `httpx2`, `openai`, `uvicorn`. The `import-linter` contract from task 001 fails the build if any of these appear.
 * **Important distinction:** `AGENTS.md §2` bans non-flat schemas **only for MCP tool inputs**. These internal Pydantic models are free to use `list[str]`. Do not "fix" them into flat shapes.
 
 ### 2. `src/notekeeper_core/models.py`

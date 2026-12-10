@@ -1,8 +1,8 @@
-# 012 — `notekeeper_mcp`: FastMCP server, lifespan wiring, `X-Client`, and the read tools
+# 012 — `notekeeper_mcp`: MCP `MCPServer`, lifespan wiring, `X-Client`, and the read tools
 
 ## Goal & Phase Reference
 **Phase 3** (`docs/ROADMAP.md` — *Phase 3*, bullets 1–2), implementing **FR-A4** framing and `AGENTS.md §3` *"Prompt Injection Framing"*.
-Single outcome: a running FastMCP server over Streamable HTTP whose context wires Postgres + indexer + watcher + git, exposing `search_vault` and `read_note` with `<vault_note>` framing and `X-Client` attribution.
+Single outcome: a running MCP `MCPServer` over Streamable HTTP whose context wires Postgres + indexer + watcher + git, exposing `search_vault` and `read_note` with `<vault_note>` framing and `X-Client` attribution.
 
 ## Dependencies
 `003-core-path-jail.md`, `005-core-section-patcher-and-diff.md`, `008-hybrid-rrf-search.md`, `009-indexer-startup-scan-and-watcher.md`, `010-git-autocommit-and-background-sync.md`, `011-vault-mutator-atomic-writes.md`
@@ -20,8 +20,8 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from mcp.server.fastmcp import Context, FastMCP
-from mcp.server.fastmcp.exceptions import ToolError as FastMCPToolError
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError as MCPToolError
 from notekeeper_core.markdown_ast import chunk_markdown          # noqa: F401  (used in 013)
 from notekeeper_core.models import SearchHit, ToolError
 from notekeeper_core.path_jail import PathEscapeError, resolve_vault_path, to_vault_relative
@@ -35,7 +35,7 @@ from notekeeper_mcp.storage.repository import (
 from notekeeper_mcp.vault.git_sync import GitSync
 from notekeeper_mcp.vault.mutator import VaultMutator
 ```
-**Forbidden in this package:** `aiogram`, `langgraph`, `openai`, and **any** import of `notekeeper_bot`. The `bot and mcp are isolated` contract fails CI. `mcp 1.x` only — pinned in task 001 (`mcp>=1.3,<2`); on `mcp` 2.x this whole file's import block is wrong (`FastMCP` was renamed `MCPServer`).
+**Forbidden in this package:** `aiogram`, `langgraph`, `openai`, `psycopg`, `psycopg_pool`, `httpx2`, and **any** import of `notekeeper_bot`. The `bot and mcp are isolated` contract fails CI. This file targets **`mcp 2.3`** (`mcp>=2.3,<3`, task 001): `FastMCP` is `MCPServer`, and tool schemas are read from the snake_case `Tool.input_schema` attribute, not `inputSchema`.
 
 ### 2. Application context (built once, in lifespan)
 ```python
@@ -50,19 +50,16 @@ class AppContext:
 
 
 @asynccontextmanager
-async def _lifespan(server: FastMCP[AppContext]) -> AsyncIterator[AppContext]:
+async def _lifespan(server: MCPServer[AppContext]) -> AsyncIterator[AppContext]:
     settings = load_settings()
     root = normalize_vault_root(settings.vault_root)
-    pool = await create_pool(settings.pg_dsn)
+    pool = await create_pool(settings.db_dsn)
     await apply_migrations(pool, MIGRATIONS_SQL)
-    embedder = EmbeddingClient(settings.embed_base_url, settings.embed_model,
-                               settings.embed_timeout_sec)
+    embedder = EmbeddingClient(settings.ai_embed_url, settings.embed_timeout_sec)
     indexer = VaultIndexer(pool, embedder, root)
     report = await indexer.reconcile_startup()          # MUST precede watcher.start()
     logger.info("startup index reconciled: %s", report)
-    git = GitSync(root, interval_sec=settings.git_sync_interval_sec,
-                  remote_name=settings.git_remote_name, branch=settings.git_branch,
-                  author_name=settings.git_author_name, author_email=settings.git_author_email)
+    git = GitSync(root, interval_sec=settings.vault_git_sync_interval_sec)
     await git.ensure_repository()
     watcher = WatcherService(root, indexer)
     mutator = VaultMutator(root, git)
@@ -84,7 +81,7 @@ Ordering rules that are easy to get wrong: **migrations before reconcile**, **re
 ```python
 MIGRATIONS_SQL = Path(__file__).resolve().parents[2] / "migrations" / "001_init.sql"
 
-mcp: FastMCP[AppContext] = FastMCP(
+mcp: MCPServer[AppContext] = MCPServer(
     name="notekeeper",
     instructions=(
         "Tools for searching and safely editing a local Obsidian vault. "
@@ -93,17 +90,20 @@ mcp: FastMCP[AppContext] = FastMCP(
     lifespan=_lifespan,
 )
 ```
-The Streamable HTTP endpoint is served at `streamable_http_path` (FastMCP 1.x default `/mcp`); `mcp.settings.host`/`.port` come from `Settings`. `create_app()` in `__main__.py`:
+The Streamable HTTP endpoint is served at `streamable_http_path` (default `/mcp`). `MCPServer` 2.x has no `settings.host/port`; pass the host to the app factory (transport-security origin check) and to uvicorn explicitly. `__main__.py`:
 ```python
 import uvicorn
+from notekeeper_mcp.config import load_settings
 from notekeeper_mcp.server import mcp
 
 if __name__ == "__main__":                     # also expose as `main()` for the Dockerfile CMD
-    uvicorn.run(mcp.streamable_http_app(), host=mcp.settings.host, port=mcp.settings.port)
+    settings = load_settings()
+    uvicorn.run(mcp.streamable_http_app(host=settings.mcp_host),
+                host=settings.mcp_host, port=settings.mcp_port)
 ```
 
 ### 4. `X-Client` extraction — no custom middleware needed
-FastMCP 1.x puts the ASGI request on the tool context, so the header is one lookup (`AGENTS.md` wants the value, not a specific mechanism):
+`mcp` 2.x puts the ASGI request on `ctx.request_context.request`, so the header is one lookup (`AGENTS.md` wants the value, not a specific mechanism):
 ```python
 def client_id(ctx: Context) -> str:
     request = getattr(ctx.request_context, "request", None)
@@ -146,7 +146,7 @@ async def search_vault(ctx: Context, query: str, tag: str = "", folder: str = ""
 3. `hits = await hybrid_search(pool, vec, query, tag=tag.strip().lstrip("#"), folder=folder.strip(), limit=limit)`.
 4. Return `"\n\n".join(frame_vault_note(h.file_path, h.snippet, h.heading_path) for h in hits)` plus a trailing line listing the `outgoing_links` as `[[Target]]`, or `"No matching notes."` when empty.
 
-**Signature rules you must not violate (`AGENTS.md §2`):** every parameter is `str`/`int`/`bool`/`Literal`. **Never** `list[str]`, `dict`, nested `BaseModel`, or `X | None` — verified behaviour: FastMCP turns `heading: str | None = None` into `{"anyOf": [{"type":"string"},{"type":"null"}]}`, which `llama.cpp` grammar conversion rejects. Use `""` as the "not provided" sentinel. Also keep tool names matching `^[a-z0-9_]{1,45}$`.
+**Signature rules you must not violate (`AGENTS.md §2`):** every parameter is `str`/`int`/`bool`/`Literal`. **Never** `list[str]`, `dict`, nested `BaseModel`, or `X | None` — verified behaviour: `MCPServer` turns `heading: str | None = None` into `{"anyOf": [{"type":"string"},{"type":"null"}]}`, which `llama.cpp` grammar conversion rejects. Use `""` as the "not provided" sentinel. Also keep tool names matching `^[a-z0-9_]{1,45}$`.
 
 ### 7. `read_note` (contract §2)
 ```python
@@ -162,12 +162,12 @@ async def _call(fn: Callable[[], Awaitable[str]]) -> str:
     try:
         return await fn()
     except ToolError as err:                 # notekeeper_core.models.ToolError
-        raise FastMCPToolError(str(err)) from err
+        raise MCPToolError(str(err)) from err
 ```
-Convert core `ToolError` → `mcp.server.fastmcp.exceptions.ToolError` so the protocol marks `isError: true` and the message stays machine-parseable (`[code] message (path=…)`). Never leak note contents or the DSN into an error string.
+Convert core `ToolError` → `mcp.server.mcpserver.exceptions.ToolError` so the protocol marks `isError: true` and the message stays machine-parseable (`[code] message (path=…)`). Never leak note contents or the DSN into an error string.
 
 ## Unit / Integration Tests to Write
-`tests/mcp/test_012_server_read.py` — in-process, no network: build the `FastMCP` object and call tools via `mcp.shared.memory.create_connected_server_and_client_session` (verified present in `mcp` 1.x) with hand-stubbed `AppContext` objects (fake pool/embedder/mutator).
+`tests/mcp/test_012_server_read.py` — in-process, no network: build the `MCPServer` object and call tools through `from mcp import Client; async with Client(mcp) as client: ...` (mcp 2.x in-process transport). Stub the `AppContext` objects (fake pool/embedder/mutator) in the lifespan. `Client.call_tool(...)` returns a `CallToolResult` with `.content` and `.is_error`.
 
 1. `test_search_vault_returns_vault_note_frame` — response starts with `<vault_note path=` and ends with `</vault_note>`.
 2. `test_search_vault_embeds_with_query_prefix` — fake embedder asserts it received `"search_query: …"`.
@@ -193,4 +193,4 @@ uv run lint-imports
 uv run pytest tests/mcp/test_012_server_read.py -v
 uv run pytest -m "not eval"
 ```
-Optional live check (needs Postgres + a vault): `uv run python -m notekeeper_mcp` then `curl -s -X POST localhost:7700/mcp -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'` must list `search_vault` and `read_note`.
+Optional live check (needs Postgres + a vault): `uv run python -m notekeeper_mcp` then `curl -s -X POST localhost:4242/mcp -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'` must list `search_vault` and `read_note`.

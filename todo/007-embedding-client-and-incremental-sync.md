@@ -27,14 +27,14 @@ from notekeeper_core.models import ToolError, ToolErrorCode
 
 DOCUMENT_PREFIX = "search_document: "
 QUERY_PREFIX = "search_query: "
+EMBED_MODEL = "nomic-embed-text-v1.5"
 EMBEDDING_DIM = 768
 EMBED_BATCH_SIZE = 64
 
 
 class EmbeddingClient:
-    def __init__(self, base_url: str, model: str, timeout_sec: float = 30.0) -> None:
-        self._base_url = base_url.rstrip("/")
-        self._model = model
+    def __init__(self, embed_url: str, timeout_sec: float = 30.0) -> None:
+        self._embed_url = embed_url
         self._timeout = httpx.Timeout(timeout_sec)
 
     async def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
@@ -55,8 +55,8 @@ class EmbeddingClient:
 
     async def _request(self, client: httpx.AsyncClient, texts: list[str], prefix: str) -> list[list[float]]:
         resp = await client.post(
-            f"{self._base_url}/v1/embeddings",
-            json={"model": self._model, "input": [f"{prefix}{t}" for t in texts]},
+            self._embed_url,
+            json={"model": EMBED_MODEL, "input": [f"{prefix}{t}" for t in texts]},
         )
         if resp.status_code != 200:
             raise ToolError(
@@ -176,7 +176,7 @@ Do **not** build a "reindex everything" orchestration here — that is task 009'
 
 ## Definition of Done (Verification Commands)
 ```bash
-export NK_TEST_PG_DSN=postgresql://notekeeper:notekeeper@127.0.0.1:5432/notekeeper
+export NK_TEST_DB_DSN=postgresql://notekeeper:notekeeper_secret_change_me@127.0.0.1:5432/notekeeper
 uv run ruff check . && uv run ruff format --check .
 uv run mypy src tests
 uv run lint-imports

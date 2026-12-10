@@ -7,6 +7,35 @@ Single outcome: a `uv` workspace with three strictly isolated importable package
 ## Dependencies
 None. This is the first task.
 
+## Verified Dependency Baseline (PyPI JSON, 2026-12-11)
+Every version below was read from `https://pypi.org/pypi/<package>/json`. Pin the audited major/minor; do not float to the next major without re-checking the import snippets in tasks 012–021.
+
+| Package | Audited latest | Pin |
+| :--- | :--- | :--- |
+| `pydantic` | 2.14.4 | `>=2.14,<3` |
+| `pydantic-settings` | 2.16.4 | `>=2.16,<3` |
+| `mcp` | 2.3.0 | `>=2.3,<3` |
+| `asyncpg` | 0.32.0 | `>=0.32,<1` |
+| `pgvector` | 0.5.1 | `>=0.5,<1` |
+| `psycopg[binary,pool]` | 3.3.10 (`psycopg-pool` 3.3.4) | `>=3.3,<4` |
+| `httpx` | 0.29.0 | `>=0.29,<1` |
+| `httpx2` (transitive via `mcp`/`openai`, used by the bot bridge) | 2.18.1 | `>=2.18,<3` |
+| `watchdog` | 7.1.1 | `>=7.1,<8` |
+| `uvicorn` | 0.56.0 | `>=0.56,<1` |
+| `aiogram` | 3.34.0 | `>=3.34,<4` |
+| `langgraph` | 1.3.2 | `>=1.3,<2` |
+| `langgraph-checkpoint-postgres` | 3.3.0 | `>=3.3,<4` |
+| `openai` | 3.66.0 | `>=3.66,<4` |
+| `prometheus-client` | 0.26.0 | `>=0.21,<1` |
+| `ruff` | 0.17.7 | `>=0.17,<1` |
+| `mypy` | 2.4.1 | `>=2.4,<3` |
+| `pytest` | 9.2.0 | `>=9.2,<10` |
+| `pytest-asyncio` | 1.5.0 | `>=1.5,<2` |
+| `import-linter` | 2.17 | `>=2.17,<3` |
+| `pytest-mock` | 3.17.0 | `>=3.17,<4` |
+
+Python stays `>=3.12`; `aiogram` 3.34 requires `<3.16` and every other package supports 3.12.
+
 ## Files to Create / Modify
 All new files (no existing code exists yet):
 
@@ -38,7 +67,7 @@ build-backend = "setuptools.build_meta"
 name = "notekeeper-core"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["pydantic>=2.7"]
+dependencies = ["pydantic>=2.14,<3"]
 
 [tool.setuptools]
 packages = ["notekeeper_core"]
@@ -50,10 +79,10 @@ notekeeper_core = "."
 > **Warning — do not nest**: never create `src/notekeeper_core/notekeeper_core/`. The `package-dir` mapping above is what resolves `import notekeeper_core` to `src/notekeeper_core/`. This layout was verified to work: after `uv sync`, `notekeeper_core.__file__` points at `src/notekeeper_core/__init__.py`.
 
 Write `notekeeper-mcp` and `notekeeper-bot` `pyproject.toml` files the same way, with:
-* `notekeeper-mcp` dependencies: `notekeeper-core`, `mcp>=1.3,<2`, `asyncpg>=0.30`, `pgvector>=0.5`, `httpx>=0.27`, `watchdog>=4.0`, `pydantic-settings>=2.3`, `uvicorn>=0.30`
-* `notekeeper-bot` dependencies: `notekeeper-core`, `aiogram>=3.13`, `langgraph>=0.2`, `langgraph-checkpoint-sqlite>=2.0`, `openai>=1.50`, `mcp>=1.3,<2`, `pydantic-settings>=2.3`
+* `notekeeper-mcp` dependencies: `notekeeper-core`, `mcp>=2.3,<3`, `asyncpg>=0.32,<1`, `pgvector>=0.5,<1`, `httpx>=0.29,<1`, `watchdog>=7.1,<8`, `pydantic-settings>=2.16,<3`, `uvicorn>=0.56,<1`, `prometheus-client>=0.21,<1`
+* `notekeeper-bot` dependencies: `notekeeper-core`, `aiogram>=3.34,<4`, `langgraph>=1.3,<2`, `langgraph-checkpoint-postgres>=3.3,<4`, `psycopg[binary,pool]>=3.3,<4`, `openai>=3.66,<4`, `mcp>=2.3,<3`, `httpx2>=2.18,<3`, `pydantic-settings>=2.16,<3`, `prometheus-client>=0.21,<1`
 
-> **Critical: pin `mcp>=1.3,<2`.** `mcp` 2.x renamed `FastMCP` to `MCPServer` (`mcp.server.mcpserver`) and removed `mcp.client.streamable_http.streamablehttp_client` and `mcp.shared.memory.create_connected_server_and_client_session`. The whole project is written against the 1.x API named in `docs/ARCHITECTURE.md`. `mcp 1.30.0` is the verified-good line.
+> **Critical: pin `mcp>=2.3,<3`.** The audited PyPI release is `mcp 2.3.0`. In 2.x `FastMCP` is renamed `MCPServer` (`from mcp.server.mcpserver import MCPServer, Context`), `streamablehttp_client` is renamed `streamable_http_client` and yields **two** streams, and `create_connected_server_and_client_session` is gone — tests use `Client(mcp)` (in-process) or `ClientSession` + `streamable_http_client` (HTTP). Model fields are snake_case: `Tool.input_schema`, `CallToolResult.is_error`. mcp 2.x and openai 3.x also depend on `httpx2`, which is why the bot pins it explicitly for the `X-Client` header.
 
 ### 2. Root `pyproject.toml`
 ```toml
@@ -77,12 +106,12 @@ notekeeper-bot = { workspace = true }
 
 [dependency-groups]
 dev = [
-    "ruff>=0.6",
-    "mypy>=1.11",
-    "pytest>=8",
-    "pytest-asyncio>=0.24",
-    "import-linter>=2.15",
-    "pytest-mock>=3.14",
+    "ruff>=0.17,<1",
+    "mypy>=2.4,<3",
+    "pytest>=9.2,<10",
+    "pytest-asyncio>=1.5,<2",
+    "import-linter>=2.17,<3",
+    "pytest-mock>=3.17,<4",
 ]
 ```
 Note `[tool.uv.sources]` — this is what makes the three members resolvable by name from each other and from the root.
@@ -109,7 +138,7 @@ packages = ["notekeeper_core", "notekeeper_mcp", "notekeeper_bot"]
 warn_unused_ignores = true
 
 [[tool.mypy.overrides]]
-module = ["watchdog.*", "pgvector.*", "aiogram.*", "langgraph.*"]
+module = ["watchdog.*", "pgvector.*", "aiogram.*", "langgraph.*", "langgraph.checkpoint.*", "psycopg_pool.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
@@ -126,7 +155,7 @@ include_external_packages = true
 name = "core has no I/O dependencies"
 type = "forbidden"
 source_modules = ["notekeeper_core"]
-forbidden_modules = ["asyncpg", "mcp", "aiogram", "langgraph", "watchdog", "httpx", "openai", "uvicorn", "notekeeper_mcp", "notekeeper_bot"]
+forbidden_modules = ["asyncpg", "psycopg", "psycopg_pool", "mcp", "aiogram", "langgraph", "watchdog", "httpx", "httpx2", "openai", "uvicorn", "notekeeper_mcp", "notekeeper_bot"]
 
 [[tool.importlinter.contracts]]
 name = "bot and mcp are isolated"

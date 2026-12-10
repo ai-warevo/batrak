@@ -5,7 +5,7 @@
 Single outcome: every mutation lands as a local commit attributed to the calling client, and remote `pull --rebase` / `push` happens only in a serialized background task.
 
 ## Dependencies
-`006-mcp-settings-compose-and-schema.md` (needs `git_author_name`, `git_branch`, `git_sync_interval_sec` from `Settings`)
+`006-mcp-settings-compose-and-schema.md` (needs `vault_git_sync_interval_sec` from `Settings`; remote name, branch and author stay module constants)
 
 ## Files to Create / Modify
 * Create: `src/notekeeper_mcp/vault/git_sync.py` (≤ 240 lines)
@@ -146,7 +146,7 @@ No `mcp`, no `aiogram`, no `langgraph`. `asyncio`, `logging`, `dataclasses`, `pa
 6. `test_commit_paths_only_touches_given_paths` — modify `a.md` and `b.md`, commit only `a.md`; `b.md` stays unstaged (`git status --porcelain` lists `b.md`).
 7. `test_concurrent_commits_are_serialized` — 10 concurrent `commit_paths` via `asyncio.gather` → 10 commits, zero failures, no `.git/index.lock` error text in any log. This is the `git_lock` acceptance criterion.
 8. `test_sync_once_skips_without_remote` — status `"skipped"`.
-9. `test_run_forever_returns_immediately_without_remote` — the task finishes without `stop` being set (the `GIT_SYNC_INTERVAL_SEC`-disabled case from FR-A5).
+9. `test_run_forever_returns_immediately_without_remote` — the task finishes without `stop` being set (the `VAULT_GIT_SYNC_INTERVAL_SEC`-disabled case from FR-A5).
 10. `test_push_after_remote_commit` — clone workflow: local commit + `sync_once` → remote HEAD contains the sha (status `"pushed"`).
 11. **`test_rebase_conflict_aborts_and_leaves_no_markers`** — the conflict recovery acceptance criterion:
     * `git init --bare remote.git` in `tmp_path`; clone it twice (`A`, `B`).

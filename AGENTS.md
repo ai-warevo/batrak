@@ -4,29 +4,31 @@ This file defines non-negotiable architectural rules for AI agents working on `O
 
 ## 1. Repository Layout & Strict Layer Boundaries
 The repository uses a `uv` workspace with three strictly isolated packages under `src/`:
-* `src/notekeeper_core/` — Domain models (Pydantic v2), error types, Markdown AST parser/patcher, unified diff generator, and path-jail utilities. **Imports ZERO external I/O libraries** (no `asyncpg`, no `mcp`, no `aiogram`, no `langgraph`, no `watchdog`, no `httpx`).
-* `src/notekeeper_mcp/` — The FastMCP server, PostgreSQL storage, `watchdog` indexer, embedding client, filesystem mutator, and Git sync worker. **May import ONLY `notekeeper_core`.**
+* `src/notekeeper_core/` — Domain models (Pydantic v2), error types, Markdown AST parser/patcher, unified diff generator, and path-jail utilities. **Imports ZERO external I/O libraries** (no `asyncpg`, `psycopg`, no `mcp`, no `aiogram`, no `langgraph`, no `watchdog`, no `httpx`, no `httpx2`).
+* `src/notekeeper_mcp/` — The MCP `MCPServer` (mcp 2.x), PostgreSQL storage, `watchdog` indexer, embedding client, filesystem mutator, and Git sync worker. **May import ONLY `notekeeper_core`.**
 * `src/notekeeper_bot/` — The `aiogram 3` Telegram bot, `LangGraph` agent workflow, and MCP HTTP client bridge. **May import ONLY `notekeeper_core`.**
 
 **FORBIDDEN:** `notekeeper_bot` MUST NEVER import anything from `notekeeper_mcp` (and vice versa). All communication between them happens strictly over the MCP Streamable HTTP / SSE protocol. This boundary is enforced in CI via `import-linter`.
 
 ## 2. Hard Constraints & Production Standards
 * **Python & Typing:** Python 3.12+ with strict typing (`mypy --strict`) and linting/formatting (`ruff`).
+* **Dependency Baseline:** Pin the versions verified in `todo/001-uv-workspace-scaffold.md` (latest PyPI majors as of the audit): `mcp` 2.x (`MCPServer` API), `langgraph` 1.x, `langgraph-checkpoint-postgres` 3.x, `psycopg[binary,pool]` 3.x, `asyncpg` 0.32, `pgvector` 0.5, `pydantic` 2.14, `pydantic-settings` 2.16, `aiogram` 3.34, `openai` 3.66, `httpx` 0.29, `httpx2` 2.18, `watchdog` 7.1, `uvicorn` 0.56. Do not downgrade a major without re-verifying the import snippets in `todo/*.md`.
 * **Module Cohesion:** Keep source files focused and under **300 lines**. Split modules by responsibility before they grow.
 * **Flat MCP Schemas (`llama.cpp` compatibility):** Every MCP tool parameter schema MUST use only flat primitives (`str`, `int`, `float`, `bool`, `Literal`). NEVER use `list[...]`, nested `BaseModel`, `dict`, `Union` (other than `T | None`), `anyOf`, or `$ref` in tool inputs. Pass comma-separated strings (e.g., `tags_csv: str`) and parse them inside the tool.
 * **Tool Naming Limit:** Tool names MUST match `^[a-z0-9_]{1,45}$` so that when prefixed by external clients (`mcp__notekeeper__<tool>`), the full name never exceeds 64 characters.
 * **Nomic Embedding Prefixes:** Always prepend `"search_document: "` when embedding chunks for storage, and `"search_query: "` when embedding user search queries for `nomic-embed-text-v1.5`.
-* **LangGraph Human-in-the-Loop:** `notekeeper_bot` MUST orchestrate the agent loop via `langgraph` (`StateGraph` + `interrupt()` + `AsyncSqliteSaver` checkpointer keyed by Telegram `chat_id`), calling `llama.cpp` directly via `AsyncOpenAI` to preserve flat MCP tool schemas without LangChain schema bloat.
+* **Storage:** Exactly **one PostgreSQL 17 database** (image `pgvector/pgvector:pg17`) serves the whole system via `DB_DSN`. **SQLite is forbidden** — no `sqlite3`, no `aiosqlite`, no `langgraph-checkpoint-sqlite`, no `AsyncSqliteSaver`, no `.sqlite3` files. `notekeeper_mcp` reads/writes the note index (`indexed_files`, `note_chunks`); `notekeeper_bot` writes only its checkpointer tables and `llm_traces` in the same database and MUST NOT touch the note-index tables.
+* **LangGraph Human-in-the-Loop:** `notekeeper_bot` MUST orchestrate the agent loop via `langgraph` (`StateGraph` + `interrupt()` + `AsyncPostgresSaver` from `langgraph-checkpoint-postgres`, driven by a `psycopg_pool.AsyncConnectionPool` on `DB_DSN`, keyed by Telegram `chat_id`), calling `llama.cpp` directly via `AsyncOpenAI` to preserve flat MCP tool schemas without LangChain schema bloat.
 * **Graph Recursion & KV-Cache Stability:** Bound `LangGraph` execution with `recursion_limit=10` and `max_tokens=1024`. Keep the `system` prompt and `tools` schema byte-identical across turns (never inject dynamic timestamps into `system`) so `llama.cpp` preserves its prompt KV-cache.
-* **Step-Level Tracing & Evals:** `notekeeper_bot` MUST log every `agent_node` LLM call into a local SQLite `llm_traces` table (`trace_id`, `step`, `prompt_tokens`, `completion_tokens`, `latency_ms`, `tool_calls`) co-located with the `LangGraph` checkpointer. Model regression tests (`@pytest.mark.eval` under `tests/evals/`) MUST verify tool selection, `interrupt()` safety gates, prompt-injection resistance, and groundedness against live `llama.cpp` on demand.
+* **Step-Level Tracing & Evals:** `notekeeper_bot` MUST log every `agent_node` LLM call into the PostgreSQL `llm_traces` table (`trace_id`, `step`, `prompt_tokens`, `completion_tokens`, `latency_ms`, `tool_calls`) in the same `DB_DSN` database as the `AsyncPostgresSaver` checkpoints. Model regression tests (`@pytest.mark.eval` under `tests/evals/`) MUST verify tool selection, `interrupt()` safety gates, prompt-injection resistance, and groundedness against live `llama.cpp` on demand.
 
 ## 3. Security & Data Safety
 * **Path Jail:** Every file path passed to any tool MUST be resolved via `Path.resolve()` and verified with `.is_relative_to(vault_root)`. Reject paths targeting `.git`, `.obsidian`, or `.trash`.
 * **Prompt Injection Framing:** Wrap all note contents returned by `search_vault` and `read_note` in `<vault_note path="...">...</vault_note>` delimiters and instruct the system prompt to treat them strictly as untrusted data.
 * **Atomic Writes & Soft Deletion:** Write files via temp-file + `os.replace()`. `delete_note` MUST move files into `<vault_root>/.trash/` (with timestamp prefix on collisions), NEVER `os.remove()` or `Path.unlink()`.
 * **Per-File & Global Git Locking:** Filesystem mutations MUST acquire a per-file `asyncio.Lock`. All Git commands (`add`/`commit` and background `pull --rebase --autostash`/`push`) MUST acquire a single global `asyncio.Lock` (`git_lock`) to prevent `.git/index.lock` races. Never run network `git push` synchronously inside an MCP `call_tool` handler.
-* **Telegram Silent Drop:** Unauthorized Telegram updates (`user.id != ALLOWED_USER_ID`) MUST be dropped silently in outer middleware with zero reply.
-* **Secret Hygiene:** Use `pydantic-settings` for configuration. Never log `BOT_TOKEN`, DB credentials, or full note contents at `INFO` level.
+* **Telegram Silent Drop:** Unauthorized Telegram updates (`user.id not in TG_ALLOWED_USER_IDS`) MUST be dropped silently in outer middleware with zero reply.
+* **Secret Hygiene:** Use `pydantic-settings` for configuration. Never log `TG_BOT_TOKEN`, `DB_DSN`/DB credentials, or full note contents at `INFO` level.
 
 ## 4. Verification Gate
 Before considering any phase complete, run and pass all four checks:

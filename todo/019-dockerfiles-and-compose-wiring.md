@@ -38,14 +38,14 @@ WORKDIR /app
 COPY --from=builder --chown=notekeeper:notekeeper /app /app
 USER notekeeper
 ENV PATH="/app/.venv/bin:$PATH" VAULT_ROOT=/vault
-EXPOSE 7700
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD python -c "import urllib.request as u;u.urlopen('http://127.0.0.1:7700/health',timeout=3)"
+EXPOSE 4242
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD python -c "import urllib.request as u;u.urlopen('http://127.0.0.1:4242/health',timeout=3)"
 CMD ["python", "-m", "notekeeper_mcp"]
 ```
-`Dockerfile.bot` is identical except: it also copies nothing extra, exposes `7701`, and `CMD ["python", "-m", "notekeeper_bot"]`.
+`Dockerfile.bot` is identical except: drop the `VAULT_ROOT=/vault` ENV (the bot never touches the vault), change the healthcheck URL to `http://127.0.0.1:8080/health`, expose `8080`, and use `CMD ["python", "-m", "notekeeper_bot"]`.
 Why this shape:
 * The two-stage build keeps `.venv` out of the image's editable-install problem: the second `uv sync` re-installs the workspace packages as *regular* (non-editable) installs, so the container runs the copied source, not a bind-mount-dependent path.
-* **`uv.lock` must be committed** (`uv lock` once and commit it); `--frozen` is what makes builds reproducible and stops CI from silently upgrading `mcp` past `<2`.
+* **`uv.lock` must be committed** (`uv lock` once and commit it); `--frozen` is what makes builds reproducible and stops CI from silently upgrading `mcp` past `<3` or `langgraph` past `<2`.
 * Run as a non-root user. Git commits made by root inside a mounted volume create root-owned files that break Syncthing on the host — this is a real failure mode for this project, not pedantry.
 * Git must exist in the runtime image for `git_sync.py`: add `apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*` **before** `USER notekeeper`.
 * Do **not** put `--no-cache` build args or multi-arch cleverness in; keep both files ~30 lines.
@@ -73,12 +73,13 @@ services:
   postgres:
     image: pgvector/pgvector:pg17
     environment:
-      POSTGRES_USER: notekeeper
-      POSTGRES_PASSWORD: notekeeper
-      POSTGRES_DB: notekeeper
+      POSTGRES_USER: ${DB_USER:-notekeeper}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-notekeeper_secret_change_me}
+      POSTGRES_DB: ${DB_NAME:-notekeeper}
+    ports: ["${DB_PORT:-5432}:5432"]      # host access for NK_TEST_DB_DSN
     volumes: ["nk_pg:/var/lib/postgresql/data"]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U notekeeper -d notekeeper"]
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-notekeeper} -d ${DB_NAME:-notekeeper}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -87,14 +88,12 @@ services:
     build: { context: ., dockerfile: Dockerfile.mcp }
     environment:
       VAULT_ROOT: /vault
-      PG_DSN: postgresql://notekeeper:notekeeper@postgres:5432/notekeeper
-      EMBED_BASE_URL: http://host.docker.internal:6970
+      DB_DSN: postgresql://${DB_USER:-notekeeper}:${DB_PASSWORD:-notekeeper_secret_change_me}@postgres:5432/${DB_NAME:-notekeeper}
+      AI_EMBED_URL: http://host.docker.internal:6970/v1/embeddings
       MCP_HOST: 0.0.0.0
-      MCP_PORT: "7700"
-      GIT_SYNC_INTERVAL_SEC: "300"
-      GIT_REMOTE_NAME: origin
-      LOG_LEVEL: INFO
-    ports: ["7700:7700"]
+      MCP_PORT: "4242"
+      VAULT_GIT_SYNC_INTERVAL_SEC: "300"
+    ports: ["4242:4242"]
     volumes: ["${VAULT_HOST_PATH:-./vault}:/vault"]
     depends_on:
       postgres: { condition: service_healthy }
@@ -103,27 +102,26 @@ services:
   notekeeper-bot:
     build: { context: ., dockerfile: Dockerfile.bot }
     environment:
-      BOT_TOKEN: ${BOT_TOKEN:?set BOT_TOKEN in .env}
-      ALLOWED_USER_ID: ${ALLOWED_USER_ID:?set ALLOWED_USER_ID in .env}
-      LLM_BASE_URL: http://host.docker.internal:6969/v1
-      MCP_URL: http://notekeeper-mcp:7700/mcp
-      CHECKPOINT_DB: /data/notekeeper_bot.sqlite3
-      LOG_LEVEL: INFO
-    ports: ["7701:7701"]
-    volumes: ["nk_bot_data:/data"]
+      TG_BOT_TOKEN: ${TG_BOT_TOKEN:?set TG_BOT_TOKEN in .env}
+      TG_ALLOWED_USER_IDS: ${TG_ALLOWED_USER_IDS:?set TG_ALLOWED_USER_IDS in .env}
+      AI_LLM_URL: http://host.docker.internal:6969/v1
+      AI_LLM_MODEL: ${AI_LLM_MODEL:-gemma-3-12b-it}
+      MCP_URL: http://notekeeper-mcp:4242/mcp
+      DB_DSN: postgresql://${DB_USER:-notekeeper}:${DB_PASSWORD:-notekeeper_secret_change_me}@postgres:5432/${DB_NAME:-notekeeper}
+    ports: ["8080:8080"]
     depends_on:
+      postgres: { condition: service_healthy }
       notekeeper-mcp: { condition: service_started }
     restart: unless-stopped
 
 volumes:
   nk_pg:
-  nk_bot_data:
 ```
 Rules encoded here:
-* **Service names are the DNS names** — `PG_DSN` host is `postgres`, `MCP_URL` host is `notekeeper-mcp`. Never `localhost` between containers (the #1 compose mistake).
-* `EMBED_BASE_URL`/`LLM_BASE_URL` point at the **host's** llama.cpp/embedding servers: `host.docker.internal` (add `extra_hosts: ["host.docker.internal:host-gateway"]` on Linux).
+* **Service names are the DNS names** — `DB_DSN` host is `postgres`, `MCP_URL` host is `notekeeper-mcp`. Never `localhost` between containers (the #1 compose mistake).
+* `AI_EMBED_URL`/`AI_LLM_URL` point at the **host's** llama.cpp/embedding servers: `host.docker.internal` (add `extra_hosts: ["host.docker.internal:host-gateway"]` on Linux).
 * `depends_on` with `condition: service_healthy` for Postgres. The bot waits only for *started* (not healthy) on the MCP server — `/mcp` sessions are established lazily by `bridge.connect()` with its own retry, and a hard dependency would make the bot crash-loop when the MCP server is briefly restarting.
-* `${VAULT_HOST_PATH:-./vault}` and `${BOT_TOKEN:?…}` use compose interpolation, **not** hardcoded values. `${VAR:?msg}` makes `docker compose up` fail fast with a readable message instead of starting a tokenless bot. `.env` (already git-ignored) supplies these.
+* `${VAULT_HOST_PATH:-./vault}` and `${TG_BOT_TOKEN:?…}`/`${TG_ALLOWED_USER_IDS:?…}` use compose interpolation, **not** hardcoded values. `${VAR:?msg}` makes `docker compose up` fail fast with a readable message instead of starting a tokenless bot. `.env` (already git-ignored) supplies these.
 * `restart: unless-stopped` on both services.
 * The vault bind mount is read-write for exactly one container (`notekeeper-mcp`); the bot never touches it.
 
@@ -132,26 +130,28 @@ The first `notekeeper-mcp` run inside a fresh bind mount creates `.trash/` and G
 Also add `GIT_CONFIG_GLOBAL=/tmp/gitconfig` to the environment so the container's git config never collides with a mounted host config.
 
 ### 5. Health checks in compose
-Add to both app services:
+Add to both app services — `4242` for `notekeeper-mcp`, `8080` for `notekeeper-bot`:
 ```yaml
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import urllib.request as u;u.urlopen('http://127.0.0.1:7701/health',timeout=3)\""]
+      # notekeeper-mcp:
+      test: ["CMD-SHELL", "python -c \"import urllib.request as u;u.urlopen('http://127.0.0.1:4242/health',timeout=3)\""]
+      # notekeeper-bot: same command with http://127.0.0.1:8080/health
       interval: 30s
       timeout: 5s
       retries: 3
 ```
-(port 7700 for the MCP service). This is what `depends_on: condition: service_healthy` consumes in later tooling.
+This is what `depends_on: condition: service_healthy` consumes in later tooling.
 
 ## Unit / Integration Tests to Write
 `tests/mcp/test_019_compose_contract.py` — no Docker required; parse the files as text/yaml so CI runs anywhere:
 1. `test_compose_has_three_services` — `postgres`, `notekeeper-mcp`, `notekeeper-bot`.
-2. `test_mcp_dsn_points_at_service_name` — the `PG_DSN` host equals `postgres`, never `localhost`.
-3. `test_bot_mcp_url_points_at_service_name` — equals `http://notekeeper-mcp:7700/mcp`.
-4. `test_no_secrets_committed_in_compose` — neither `docker-compose.yml` nor `.env.example` contains a real Telegram token shape (`^\d{6,}:[A-Za-z0-9_-]{30,}` regex must not match).
-5. `test_required_interpolated_vars_fail_fast` — `BOT_TOKEN` and `ALLOWED_USER_ID` use the `${VAR:?…}` form.
+2. `test_mcp_dsn_points_at_service_name` — the `DB_DSN` host equals `postgres`, never `localhost`.
+3. `test_bot_mcp_url_points_at_service_name` — equals `http://notekeeper-mcp:4242/mcp`.
+4. `test_no_secrets_committed_in_compose` — neither `docker-compose.yml` nor `.env.example` contains a real Telegram token shape (`^\d{6,}:[A-Za-z0-9_-]{30,}` must match no line other than the explicit `AAF_replace_with_botfather_token` placeholder).
+5. `test_required_interpolated_vars_fail_fast` — `TG_BOT_TOKEN` and `TG_ALLOWED_USER_IDS` use the `${VAR:?…}` form.
 6. `test_mcp_depends_on_healthy_postgres` — `condition: service_healthy`.
 7. `test_vault_mounted_only_in_mcp_service` — `/vault` appears in `notekeeper-mcp` volumes and nowhere in `notekeeper-bot`.
-8. `test_healthchecks_reference_the_right_ports` — 7700 in the MCP service, 7701 in the bot service.
+8. `test_healthchecks_reference_the_right_ports` — 4242 in the MCP service, 8080 in the bot service.
 9. `test_dockerfiles_use_frozen_sync` — both Dockerfiles contain `uv sync --frozen` (guards reproducible builds).
 10. `test_dockerfiles_run_as_non_root` — `USER notekeeper` present after the copy stage.
 11. `test_dockerfiles_pin_python_312` — base image tag contains `python3.12`.
@@ -169,7 +169,7 @@ uv run pytest -m "not eval"
 docker compose config --quiet          # validates interpolation and schema
 docker compose build                    # both images build
 docker compose up -d && sleep 20
-curl -s localhost:7700/health && curl -s localhost:7701/health
+curl -s localhost:4242/health && curl -s localhost:8080/health
 docker compose logs notekeeper-mcp | tail -20
 ```
 `curl` must print `{"status":"ok","service":"notekeeper_mcp"}` and `{"status":"ok","service":"notekeeper_bot"}`. Then stop with `docker compose down` (keep the volume; use `down -v` only when resetting Postgres data).

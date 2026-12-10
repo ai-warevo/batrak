@@ -2,7 +2,7 @@
 
 ## Goal & Phase Reference
 **Phase 4** (`docs/ROADMAP.md` — *Phase 4*, bullets 1 and 4: `aiogram 3` outer auth middleware, and the `[✅ Approve] / [✏️ Request Changes] / [❌ Cancel]` resume loop), implementing **FR-B1** and **BR-01**.
-Single outcome: only `ALLOWED_USER_ID` drives the bot (silently), and every `interrupt()` from task 016 reaches Telegram as buttons that resume the graph.
+Single outcome: only `TG_ALLOWED_USER_IDS` drives the bot (silently), and every `interrupt()` from task 016 reaches Telegram as buttons that resume the graph.
 
 ## Dependencies
 `016-langgraph-agent-and-review-gate.md`
@@ -21,17 +21,17 @@ from aiogram import BaseMiddleware
 from aiogram.types import TelegramObject, UpdateEvent
 
 class AuthMiddleware(BaseMiddleware):
-    def __init__(self, allowed_user_id: int) -> None:
-        self._allowed = allowed_user_id
+    def __init__(self, allowed_user_ids: set[int]) -> None:
+        self._allowed = frozenset(allowed_user_ids)
 
     async def __call__(self, handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
                        event: UpdateEvent, data: dict[str, Any]) -> Any:
         user = getattr(event, "from_user", None)
-        if user is None or user.id != self._allowed:
+        if user is None or user.id not in self._allowed:
             return None            # NO reply, NO exception, NO log of the user id
         return await handler(event, data)
 ```
-* Registered on **every** update type: `dp.update.outer_middleware(AuthMiddleware(settings.allowed_user_id))` — `Dispatcher().update.outer_middleware` is the outer gate, not `message.outer_middleware`, which would leave `callback_query` open.
+* Registered on **every** update type: `dp.update.outer_middleware(AuthMiddleware(set(settings.tg_allowed_user_ids)))` — `Dispatcher().update.outer_middleware` is the outer gate, not `message.outer_middleware`, which would leave `callback_query` open.
 * "Silent" is a requirement, not a style: replying "you are not allowed" confirms the bot exists. Return `None` before calling `handler`, and do not log the rejected user id at `INFO` (debug-level, id omitted).
 * Callback queries carry `from_user` too, so button presses from a different account are dropped by the same gate.
 
@@ -112,15 +112,15 @@ def split_message(text: str, limit: int = 4096) -> list[str]: ...
 Split on line boundaries; a single line longer than `limit` is hard-split. Never split inside a ```` ``` ```` fence without re-opening it in the next chunk — if a chunk ends inside a fence, append ` ``` ` to it and start the next chunk with ` ```diff `.
 
 ### 8. Forbidden
-No `notekeeper_mcp`, no filesystem or Postgres access, no direct vault path handling. Everything the handlers do with notes goes through `deps.graph` → `bridge`.
+No `notekeeper_mcp`, no filesystem access, no direct Postgres access to the note-index tables (`indexed_files`/`note_chunks`), no direct vault path handling. The only DB touch is `deps.tracer` for `/stats`; everything the handlers do with notes goes through `deps.graph` → `bridge`.
 
 ## Unit / Integration Tests to Write
 `tests/bot/test_017_telegram.py` — call the middleware and handlers directly with fakes (`SimpleNamespace(from_user=SimpleNamespace(id=…))`); no Telegram network.
 
-1. `test_unauthorized_update_is_dropped_with_zero_replies` — handler stub was never awaited, return value is `None`, and `caplog` contains no INFO record.
+1. `test_unauthorized_update_is_dropped_with_zero_replies` — a user outside `TG_ALLOWED_USER_IDS`; handler stub was never awaited, return value is `None`, and `caplog` contains no INFO record.
 2. `test_authorized_update_passes_through`.
 3. `test_update_without_from_user_is_dropped` (channel posts, anonymous).
-4. `test_callback_query_from_other_user_is_dropped`.
+4. `test_callback_query_from_other_user_is_dropped` — same allow-list check for callback queries.
 5. `test_middleware_is_registered_as_outer_gate` — `dp.update.outer_middleware` contains an `AuthMiddleware` instance after wiring.
 6. `test_review_keyboard_has_three_buttons_in_documented_order_and_labels`.
 7. `test_callback_data_is_within_64_bytes` — encoded length ≤ 64 for all three actions.

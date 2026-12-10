@@ -107,7 +107,7 @@ Return `[]` when nothing matches. Order is `score DESC`, ties broken by Postgres
 
 ## Definition of Done (Verification Commands)
 ```bash
-export NK_TEST_PG_DSN=postgresql://notekeeper:notekeeper@127.0.0.1:5432/notekeeper
+export NK_TEST_DB_DSN=postgresql://notekeeper:notekeeper_secret_change_me@127.0.0.1:5432/notekeeper
 uv run ruff check . && uv run ruff format --check .
 uv run mypy src tests
 uv run lint-imports
