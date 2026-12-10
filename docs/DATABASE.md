@@ -38,16 +38,36 @@ CREATE INDEX idx_chunks_tags      ON note_chunks USING gin (tags);
 CREATE INDEX idx_chunks_links     ON note_chunks USING gin (outgoing_links);
 ```
 
-## 2. Incremental Sync Strategy
+## 2. Bot SQLite Tracing Schema (`notekeeper_bot`)
+
+Co-located inside the `AsyncSqliteSaver` SQLite database:
+
+```sql
+CREATE TABLE IF NOT EXISTS llm_traces (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    trace_id          TEXT NOT NULL,
+    chat_id           INTEGER NOT NULL,
+    step              INTEGER NOT NULL,
+    prompt_tokens     INTEGER NOT NULL,
+    completion_tokens INTEGER NOT NULL,
+    latency_ms        INTEGER NOT NULL,
+    tool_calls        TEXT NOT NULL DEFAULT '',
+    created_at        TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_llm_traces_trace_id ON llm_traces(trace_id);
+```
+
+## 3. Incremental Sync Strategy
 1. Compute `file_sha256`. If it matches `indexed_files.file_sha256`, skip immediately.
 2. Parse note into chunks via `notekeeper_core`. Compute `content_hash = sha256(heading_path + "\n" + content)` for each chunk.
 3. Load existing `(chunk_index, content_hash, embedding)` rows for `file_path`.
 4. Call the embedding server (`:6970`, prefix `"search_document: "`) **only** for chunks whose `content_hash` changed or is new.
 5. Upsert all chunks in a single transaction and delete trailing rows where `chunk_index >= new_chunk_count`.
 
-## 3. Hybrid Search Query (Reciprocal Rank Fusion)
+## 4. Hybrid Search Query (Reciprocal Rank Fusion)
 * Run two candidate CTEs (`LIMIT 20` each), optionally pre-filtered by `tags @> ARRAY[$tag]` and `file_path LIKE $folder || '%'`:
   1. **Vector CTE:** `ORDER BY embedding <=> $query_vec ASC`
   2. **Full-Text CTE:** `WHERE fts_vector @@ (websearch_to_tsquery('russian', $q) || websearch_to_tsquery('english', $q)) ORDER BY ts_rank_cd(...) DESC`
 * Merge using RRF with `k = 60`: `score = COALESCE(1.0 / (60 + vec_rank), 0) + COALESCE(1.0 / (60 + fts_rank), 0)`.
-* Return top `limit` (default `5`, max `10`) chunks formatted with `file_path`, `heading_path`, `tags`, `outgoing_links`, and truncated `content` (max 1,500 chars per chunk).
+* Return top `limit` (default `5`, max `10`) chunks wrapped in `<vault_note path="..." heading="...">...</vault_note>` tags, truncated to max 1,500 chars per chunk.
