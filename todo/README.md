@@ -80,7 +80,7 @@ No other task touches more than 3 *source* modules, and no task mixes two unrela
 | :-- | :-- | :-- | :-- | :-- |
 | 006 | [006-mcp-settings-compose-and-schema.md](006-mcp-settings-compose-and-schema.md) | [x] | 001, 002 | `Settings`, `pgvector/pg17` compose service, `migrations/001_init.sql`, `asyncpg` pool. |
 | 007 | [007-embedding-client-and-incremental-sync.md](007-embedding-client-and-incremental-sync.md) | [x] | 002, 004, 006 | OpenAI-compatible embedder with `search_document:`/`search_query:` prefixes; SHA-256 delta upsert. |
-| 008 | [008-hybrid-rrf-search.md](008-hybrid-rrf-search.md) | [ ] | 002, 006, 007 | RRF fusion of `pgvector` cosine + `tsvector` full text, `k=60`, filters and truncation. |
+| 008 | [008-hybrid-rrf-search.md](008-hybrid-rrf-search.md) | [x] | 002, 006, 007 | RRF fusion of `pgvector` cosine + `tsvector` full text, `k=60`, filters and truncation. |
 | 009 | [009-indexer-startup-scan-and-watcher.md](009-indexer-startup-scan-and-watcher.md) | [ ] | 004, 006, 007 | Startup reconciliation + debounced `watchdog` observer with a correct thread→asyncio bridge. |
 | 010 | [010-git-autocommit-and-background-sync.md](010-git-autocommit-and-background-sync.md) | [ ] | 006 | Global `git_lock`, local commits with client attribution, background `pull --rebase`/`push` with conflict abort. |
 | 011 | [011-vault-mutator-atomic-writes.md](011-vault-mutator-atomic-writes.md) | [ ] | 003, 005, 006, 010 | Per-file locks, temp+`os.replace` writes, `.trash/` soft delete, note mutation methods. |

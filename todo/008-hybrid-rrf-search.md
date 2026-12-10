@@ -115,3 +115,39 @@ uv run pytest tests/mcp/test_008_hybrid_search.py -v
 uv run pytest -m "not eval"
 ```
 `repository.py` total line count must remain ≤ 300; if not, move the read-side helpers into `src/notekeeper_mcp/storage/queries.py` and re-import (the cap is an `AGENTS.md` hard constraint, overriding `ARCHITECTURE.md`'s file list).
+
+## Result
+
+**Status:** DONE — `hybrid_search()` + `clamp_limit()` appended to
+`src/notekeeper_mcp/storage/repository.py` (214 lines, under the 300 cap, so no `queries.py` split was
+needed), `tests/mcp/test_008_hybrid_search.py` (19 tests: 1 pure + 18 DB-gated).
+
+**Gate (all green, live `pgvector/pgvector:pg17` on `127.0.0.1:5432`):**
+```
+uv run ruff check . && uv run ruff format --check .   All checks passed! / 34 files already formatted
+uv run mypy src tests                                Success: no issues found in 27 source files
+uv run lint-imports                                  Contracts: 2 kept, 0 broken.
+NK_TEST_DB_DSN=... uv run pytest tests/mcp/test_008_hybrid_search.py -v   19 passed
+uv run pytest -m "not eval"                          115 passed, 35 skipped   (no NK_TEST_DB_DSN)
+NK_TEST_DB_DSN=... uv run pytest -m "not eval"       150 passed
+```
+
+**Decisions / deviations worth knowing:**
+* The SQL is the guide's query verbatim, including `FULL JOIN` + `COALESCE(v.id, f.id)` and both
+  filters in both CTEs. Mutation-checked: replacing `FULL JOIN` with `JOIN` fails 7 tests, and removing
+  the `folder` filter from the `vec` CTE fails exactly the two folder tests; the file was then restored
+  byte-identically and re-ran green.
+* `test_no_match_returns_empty_list` asserts `[]` on an **empty index only**. The `vec` CTE has no
+  distance threshold, so with any rows seeded every query returns at least the top-20 nearest chunks
+  (floor `1/(60+20)`). That is the documented behaviour of the query, not a defect introduced here — a
+  similarity cutoff would be a product decision, not a silent addition to the verbatim SQL.
+* Added one test beyond the 17 listed: `test_vector_hit_outside_tag_filter_does_not_leak` seeds the
+  closest chunk with the *excluded* tag, so it only passes when the `vec` CTE filters too (the listed
+  `test_tag_filter_excludes_other_tags` cannot catch a missing vector-side filter).
+* Ranking assertions pin exact RRF values (`2/61` for a dual match, `1/62` for a vector-only rank 2),
+  which is also how the `russian`/`english` weights are proved: a Russian or English full-text match
+  shows up as `2/61`, unattainable if the `fts_vector` dictionary had not matched.
+* The module is not wholly DB-gated: a `pool` fixture calls `pytest.skip` instead of a module-level
+  `pytestmark`, so the pure `clamp_limit` test still runs in the default gate.
+* Filter parameters are typed by Postgres itself (`$3 = ''`, `$4 || '%'`) — asyncpg resolves both to
+  `text` without explicit casts, so the validated query needed no edits.

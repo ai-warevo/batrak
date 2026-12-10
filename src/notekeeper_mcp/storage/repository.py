@@ -13,7 +13,7 @@ from pathlib import Path
 import asyncpg
 from pgvector.asyncpg import register_vector
 
-from notekeeper_core.models import NoteChunk
+from notekeeper_core.models import NoteChunk, SearchHit
 
 _UPSERT_FILE_SQL = """
 INSERT INTO indexed_files (file_path, file_sha256, mtime_ns, chunk_count)
@@ -36,6 +36,39 @@ SET heading_path = EXCLUDED.heading_path, content = EXCLUDED.content,
 """
 
 _DELETE_TRAILING_SQL = "DELETE FROM note_chunks WHERE file_path = $1 AND chunk_index >= $2"
+
+# Reciprocal Rank Fusion (`docs/DATABASE.md` §4). Both candidate CTEs are capped at
+# 20 rows; `FULL JOIN` + `COALESCE(v.id, f.id)` keeps a chunk that only one signal
+# found. `k = 60` is the documented RRF constant, so it stays a literal.
+_SEARCH_SQL = """
+WITH q AS (
+    SELECT websearch_to_tsquery('russian', $2) || websearch_to_tsquery('english', $2) AS tsq
+),
+vec AS (
+    SELECT nc.id, row_number() OVER (ORDER BY nc.embedding <=> $1::vector) AS rn
+    FROM note_chunks nc, q
+    WHERE ($3 = '' OR nc.tags @> ARRAY[$3])
+      AND ($4 = '' OR nc.file_path LIKE $4 || '%')
+    ORDER BY nc.embedding <=> $1::vector
+    LIMIT 20
+),
+fts AS (
+    SELECT nc.id, row_number() OVER (ORDER BY ts_rank_cd(nc.fts_vector, q.tsq) DESC) AS rn
+    FROM note_chunks nc, q
+    WHERE nc.fts_vector @@ q.tsq
+      AND ($3 = '' OR nc.tags @> ARRAY[$3])
+      AND ($4 = '' OR nc.file_path LIKE $4 || '%')
+    LIMIT 20
+)
+SELECT nc.file_path, nc.heading_path, left(nc.content, 1500) AS snippet,
+       nc.tags, nc.outgoing_links,
+       COALESCE(1.0 / (60 + v.rn), 0) + COALESCE(1.0 / (60 + f.rn), 0) AS score
+FROM vec v
+FULL JOIN fts f USING (id)
+JOIN note_chunks nc ON nc.id = COALESCE(v.id, f.id)
+ORDER BY score DESC
+LIMIT $5
+"""
 
 
 async def _init_connection(conn: asyncpg.Connection) -> None:
@@ -144,3 +177,38 @@ async def purge_missing_files(pool: asyncpg.Pool, on_disk: Mapping[str, str]) ->
     for path in stale:
         await delete_file(pool, path)
     return stale
+
+
+def clamp_limit(limit: int, lo: int = 1, hi: int = 10) -> int:
+    """`docs/MCP_CONTRACT.md` §1: `limit` is clamped to 1..10 (default 5)."""
+    return max(lo, min(hi, int(limit)))
+
+
+async def hybrid_search(
+    pool: asyncpg.Pool,
+    query_vec: list[float],
+    query_text: str,
+    *,
+    tag: str = "",
+    folder: str = "",
+    limit: int = 5,
+) -> list[SearchHit]:
+    """RRF fusion of cosine similarity and full-text ranking (`docs/DATABASE.md` §4).
+
+    `query_vec` is embedded by the caller (`embed_query`). `query_text` is passed to
+    `websearch_to_tsquery`, so user-typed tsquery punctuation cannot raise; an empty
+    or stopword-only query simply yields no full-text candidates while the vector
+    side keeps working.
+    """
+    rows = await pool.fetch(_SEARCH_SQL, query_vec, query_text, tag, folder, clamp_limit(limit))
+    return [
+        SearchHit(
+            file_path=str(row["file_path"]),
+            heading_path=str(row["heading_path"]),
+            score=float(row["score"]),
+            snippet=str(row["snippet"]),
+            tags=list(row["tags"] or []),
+            outgoing_links=list(row["outgoing_links"] or []),
+        )
+        for row in rows
+    ]
