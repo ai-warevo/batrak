@@ -38,19 +38,23 @@ Task 021's tests need no Docker except one DB-gated indexer-counter test; its co
 
 ## Granularity note
 
-The brief suggested "10–14 tasks"; this plan has **21**. The extra tasks come from the same
+The brief suggested "10–14 tasks"; this plan has **22**. The extra tasks come from the same
 1–3-file atomicity rule the brief itself imposes: Phases 3 and 4 contain deliverables that
 exceed 300 lines if merged (`AGENTS.md §2` caps source files at 300 lines), so splitting them
 keeps each unit implementable without a guess.
 
 Verified shape of this breakdown: **every task touches at most 3 application source modules**,
-plus its test file. Three exceptions are deliberate:
+plus its test file. A few exceptions are deliberate:
 
 * **001** is the scaffold — it creates the workspace, the three package manifests, and the
   tooling config, which cannot be split into a smaller meaningful unit.
 * **006** creates 5 config artifacts (`config.py`, `repository.py`, `migrations/001_init.sql`,
   `docker-compose.yml`, `.env.example`) but only **2 source modules**; the SQL, compose service
   and example env are part of one "database is up and loading" deliverable.
+* **005b** is test-only: zero source modules, but four files (Hypothesis dev dependency,
+  `.hypothesis/` in `.gitignore`, one test module, the new `AGENTS.md §5` rule). It must land
+  after **005**, because the most valuable properties (replace→extract round trip, diff
+  reversibility) need `section_patcher.py` to exist — writing them earlier means writing them twice.
 * **019** touches 4 deployment files (`Dockerfile.mcp`, `Dockerfile.bot`, `docker-compose.yml`,
   `.dockerignore`) and no application source at all.
 * **021** is cross-cutting by nature: one `observability.py` per package plus one-line hooks in
@@ -68,6 +72,7 @@ No other task touches more than 3 *source* modules, and no task mixes two unrela
 | 003 | [003-core-path-jail.md](003-core-path-jail.md) | [x] | 002 | `resolve_vault_path`: `.resolve()` + `is_relative_to`, dot-dir blocklist, symlink safety. |
 | 004 | [004-core-markdown-chunker.md](004-core-markdown-chunker.md) | [x] | 002 | Fence-aware H1–H3 chunker, heading breadcrumbs, frontmatter/`#tags`/`[[wikilinks]]`. |
 | 005 | [005-core-section-patcher-and-diff.md](005-core-section-patcher-and-diff.md) | [ ] | 002, 004 | `extract/append/replace_section` + `build_unified_diff`; explicit ambiguity rule. |
+| 005b | [005b-core-property-based-tests.md](005b-core-property-based-tests.md) | [ ] | 002, 003, 004, 005 | Hypothesis property suite: totality + round-trip invariants for the chunker, path jail, patcher and diff; adds the `AGENTS.md §5` rule. |
 
 ## Phase 2 — Storage, embeddings, indexer & Git sync (`notekeeper_mcp` core)
 
