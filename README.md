@@ -30,3 +30,4 @@ Design and build an autonomous, Python-based AI knowledge manager split into two
 * [docs/DATABASE.md](docs/DATABASE.md) — PostgreSQL + `pgvector` schema, incremental SHA-256 sync, and RRF hybrid query.
 * [docs/MCP_CONTRACT.md](docs/MCP_CONTRACT.md) — Flat JSON Schemas and edge-case rules for all MCP tools.
 * [docs/ROADMAP.md](docs/ROADMAP.md) — Phased implementation plan with acceptance criteria.
+* [docs/TEST_SCENARIOS.md](docs/TEST_SCENARIOS.md) — End-to-end user journeys (UC-01…UC-05) mapped to concrete acceptance and live eval tests.
