@@ -151,3 +151,37 @@ uv run pytest tests/core/test_002_models.py -v
 uv run pytest -m "not eval"
 ```
 All must pass. `mypy` must be clean under `--strict`, including the `model_post_init(self, __context: Any)` override.
+
+## Result
+
+Completed. `notekeeper_core` now owns the shared vocabulary: `ToolErrorCode`, the `ToolError`
+hierarchy (`PathEscapeError`, `NoteNotFoundError`, `HeadingNotFoundError`, `AmbiguousHeadingError`,
+`NoteAlreadyExistsError`), `compute_content_hash`, `NoteChunk`, `SearchHit`, `DiffPreview`.
+
+* `src/notekeeper_core/models.py` — 128 lines, imports only `hashlib`, `enum`, `typing` and
+  `pydantic`. The "core has no I/O dependencies" contract stays KEPT.
+* `encode("utf-8")` became `encode()` in both source and test: `str.encode` defaults to UTF-8, and
+  ruff `UP012` rejects the redundant argument. The hashed byte string and the `\n` join are
+  unchanged, so the `docs/DATABASE.md §3` rule still holds byte-for-byte.
+* `tests/core/test_002_models.py` — 16 tests covering all 11 required cases plus two extras:
+  the `ToolErrorCode.UNEXPECTED` default for a bare `ToolError`, and a `DiffPreview` JSON
+  round-trip alongside the `NoteChunk` one. Empty-content hashing is proven by `int(hash, 16)`
+  (raises on any non-hex or uppercase character) rather than a length check alone.
+* No I/O imports were needed and no tool schemas were flattened here: these are internal models,
+  so `list[str]` stays (the flat-schema rule in `AGENTS.md §2` applies to MCP tool inputs only).
+
+```text
+$ uv run ruff check . && uv run ruff format --check .
+All checks passed!
+18 files already formatted
+$ uv run mypy src tests
+Success: no issues found in 11 source files
+$ uv run lint-imports
+core has no I/O dependencies KEPT
+bot and mcp are isolated KEPT
+Contracts: 2 kept, 0 broken.
+$ uv run pytest tests/core/test_002_models.py -v
+16 passed
+$ uv run pytest -m "not eval"
+20 passed
+```
