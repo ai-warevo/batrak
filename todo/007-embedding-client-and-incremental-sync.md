@@ -184,3 +184,37 @@ uv run pytest tests/mcp/test_007_embedder.py tests/mcp/test_007_sync.py -v
 uv run pytest -m "not eval"
 ```
 `repository.py` must stay under 300 lines (`AGENTS.md §2`). If appending these functions pushes it over, split the read-side queries into `src/notekeeper_mcp/storage/queries.py` and import them from `repository.py` — do **not** grow the file past the cap.
+
+## Result
+
+**Status:** DONE — `src/notekeeper_mcp/storage/embedder.py` (94 lines),
+`src/notekeeper_mcp/storage/repository.py` (146 lines, under the 300 cap, so no `queries.py` split was
+needed), `tests/mcp/test_007_embedder.py` (9 tests), `tests/mcp/test_007_sync.py` (10 DB-gated tests).
+
+**Gate (all green, with a live `pgvector/pgvector:pg17` on `127.0.0.1:5432`):**
+```
+uv run ruff check . && uv run ruff format --check .   All checks passed! / 33 files already formatted
+uv run mypy src tests                                Success: no issues found in 26 source files
+uv run lint-imports                                  Contracts: 2 kept, 0 broken.
+NK_TEST_DB_DSN=... uv run pytest tests/mcp/test_007_embedder.py tests/mcp/test_007_sync.py -v   19 passed
+uv run pytest -m "not eval"                          114 passed, 17 skipped   (no NK_TEST_DB_DSN)
+NK_TEST_DB_DSN=... uv run pytest -m "not eval"       131 passed
+```
+
+**Decisions / deviations worth knowing:**
+* `EmbeddingClient.__init__` takes an optional `transport: httpx.AsyncBaseTransport | None` and builds
+  its clients through a private `_client()`. The tests then use `httpx.MockTransport` directly instead
+  of monkeypatching `httpx.AsyncClient`; production call sites pass nothing.
+* The response body is parsed in one boundary helper, `_parse_vectors`. A malformed body (missing
+  `data`/`embedding`, non-numeric values) raises `ToolError` with code `UNEXPECTED` rather than leaking
+  `KeyError`/`TypeError` into the indexer worker — that is one extra test (`test_malformed_body_raises_tool_error`),
+  beyond the eight the guide lists.
+* `upsert_file_chunks` zips `chunks` with `embeddings` using `strict=True`: a mismatched pair fails
+  loudly inside the transaction instead of silently dropping the tail rows.
+* The `[:200]` error-body slice is a module constant `_ERROR_BODY_LIMIT`, next to the other tunables.
+* Tests learned two DB facts the guide could not state: `VECTOR` is `float4`, so a preserved embedding
+  compares with `pytest.approx(rel=1e-6)` (exact float64 equality fails); and the breadcrumb root is
+  `"Раздел"`, not `"note > Раздел"` — the file-title prefix applies only to content before the first
+  heading (`chunk_markdown` behaviour, already covered by task 004).
+* `TEXT_RU` in the sync test is triple-quoted: ruff `RUF001` flags Cyrillic confusable characters
+  inside strings that contain escapes (`\n`), but not inside plain/triple-quoted ones.
