@@ -199,3 +199,43 @@ export NK_TEST_DB_DSN=postgresql://notekeeper:notekeeper_secret_change_me@127.0.
 uv run pytest tests/mcp/test_006_config.py tests/mcp/test_006_schema.py -v
 uv run pytest -m "not eval"
 ```
+
+## Result
+
+**Status:** DONE — `src/notekeeper_mcp/config.py` (38 lines), `src/notekeeper_mcp/storage/repository.py`
+(73 lines), `migrations/001_init.sql`, `docker-compose.yml`, `tests/mcp/test_006_config.py` (5 tests),
+`tests/mcp/test_006_schema.py` (7 DB-gated tests). `.env.example` already existed from task 001 with
+exactly the documented variables, so it was left untouched.
+
+**Gate (all green, with a live `pgvector/pgvector:pg17` on `127.0.0.1:5432`):**
+```
+uv run ruff check . && uv run ruff format --check .   All checks passed! / 30 files already formatted
+uv run mypy src tests                                Success: no issues found in 23 source files
+uv run lint-imports                                  Contracts: 2 kept, 0 broken.
+NK_TEST_DB_DSN=... uv run pytest tests/mcp -v        12 passed
+uv run pytest -m "not eval"                          105 passed, 7 skipped   (no NK_TEST_DB_DSN)
+NK_TEST_DB_DSN=... uv run pytest -m "not eval"       112 passed
+```
+
+**Decisions / deviations worth knowing:**
+* **Bug found in the guide's snippet (fixed at the root):** `apply_migrations` took the pool, but the
+  pool's `init` callback registers the `vector` codec, which does not exist on a fresh database — so
+  `create_pool()` fails with `ValueError: unknown type: public.vector` *before* the migration that
+  creates the extension can run. Registering lazily inside `init` is not a fix either: connections
+  opened before the extension exists keep missing the codec (`unsupported parameter with unknown
+  type` on the first insert). `apply_migrations(dsn, sql_path)` therefore opens its own plain
+  connection and must run **before** `create_pool(dsn)`; the DDL passes no `vector` parameter.
+  Verified from scratch on an empty database, and the second call is a no-op.
+* `asyncpg` ships no `py.typed`, so `asyncpg.*` was added to the existing `[[tool.mypy.overrides]]`
+  `ignore_missing_imports` list (same place `pgvector.*` already lived).
+* `ASYNC240` (ruff `ASYNC` set) fires on `sql_path.read_text()` inside the async function; the script
+  read goes through `asyncio.to_thread(...)`.
+* The "defaults" test cannot use `Settings.model_validate({})`: `pydantic-settings` merges env/`.env`
+  even there, and this machine's `.env` sets `VAULT_ROOT=../__vault`. The test deletes the documented
+  env names via `monkeypatch.delenv` and passes `_env_file=None`, so it really asserts the defaults
+  (and `# type: ignore[call-arg]` covers the private pydantic-settings kwarg).
+* **Environment deviation:** this sandbox's Docker has no `compose` CLI plugin, so verification used
+  the same `pgvector/pgvector:pg17` image via `docker run` (joined to the workspace network so
+  `127.0.0.1:5432` matches the documented `DB_DSN`). `docker-compose.yml` was validated by parsing it
+  and by inspecting the resulting live schema (`\d note_chunks`: generated `STORED` `fts_vector` with
+  A/B/C weights, `vector(768)`, cascade FK, all four indexes).

@@ -50,7 +50,7 @@ packages = ["notekeeper_core", "notekeeper_mcp", "notekeeper_bot"]
 warn_unused_ignores = true
 
 [[tool.mypy.overrides]]
-module = ["watchdog.*", "pgvector.*", "aiogram.*", "langgraph.*", "langgraph.checkpoint.*", "psycopg_pool.*"]
+module = ["asyncpg.*", "watchdog.*", "pgvector.*", "aiogram.*", "langgraph.*", "langgraph.checkpoint.*", "psycopg_pool.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

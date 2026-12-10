@@ -78,7 +78,7 @@ No other task touches more than 3 *source* modules, and no task mixes two unrela
 
 | Task | File | Status | Dependencies | Summary |
 | :-- | :-- | :-- | :-- | :-- |
-| 006 | [006-mcp-settings-compose-and-schema.md](006-mcp-settings-compose-and-schema.md) | [ ] | 001, 002 | `Settings`, `pgvector/pg17` compose service, `migrations/001_init.sql`, `asyncpg` pool. |
+| 006 | [006-mcp-settings-compose-and-schema.md](006-mcp-settings-compose-and-schema.md) | [x] | 001, 002 | `Settings`, `pgvector/pg17` compose service, `migrations/001_init.sql`, `asyncpg` pool. |
 | 007 | [007-embedding-client-and-incremental-sync.md](007-embedding-client-and-incremental-sync.md) | [ ] | 002, 004, 006 | OpenAI-compatible embedder with `search_document:`/`search_query:` prefixes; SHA-256 delta upsert. |
 | 008 | [008-hybrid-rrf-search.md](008-hybrid-rrf-search.md) | [ ] | 002, 006, 007 | RRF fusion of `pgvector` cosine + `tsvector` full text, `k=60`, filters and truncation. |
 | 009 | [009-indexer-startup-scan-and-watcher.md](009-indexer-startup-scan-and-watcher.md) | [ ] | 004, 006, 007 | Startup reconciliation + debounced `watchdog` observer with a correct thread→asyncio bridge. |

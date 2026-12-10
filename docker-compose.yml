@@ -1,0 +1,19 @@
+# Single PostgreSQL 17 + pgvector database for both `notekeeper_mcp` and `notekeeper_bot`.
+# Task 019 adds the `notekeeper-mcp` / `notekeeper-bot` services to this same file.
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: ${DB_USER:-notekeeper}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-notekeeper_secret_change_me}
+      POSTGRES_DB: ${DB_NAME:-notekeeper}
+    ports: ["${DB_PORT:-5432}:5432"]
+    volumes: ["nk_pg:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-notekeeper} -d ${DB_NAME:-notekeeper}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  nk_pg:
