@@ -6,7 +6,6 @@
 **/*.pyc
 tests
 docs
-todo
 examples
 tmp
 data

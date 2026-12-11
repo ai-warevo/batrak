@@ -4,8 +4,8 @@ One id per Telegram update (`TraceIdMiddleware`) travels as `X-Trace-Id` on ever
 call (`inject_trace_id`, attached to the bridge's shared `httpx2` client through
 `http_client_kwargs`), which is what correlates a bot turn with the MCP server's
 `notekeeper_mcp_tool_calls_total`. Metrics live in `prometheus-client`'s default
-registry and are served by `MetricsServer` on `TG_METRICS_PORT`: no OpenTelemetry
-(`todo/021`). `prometheus-client` re-adds `_total` on exposition.
+registry and are served by `MetricsServer` on `TG_METRICS_PORT`: no OpenTelemetry.
+`prometheus-client` re-adds `_total` on exposition.
 """
 
 from __future__ import annotations

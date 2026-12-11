@@ -1,9 +1,9 @@
 """Metrics, the `trace_id` `ContextVar`, the ASGI trace middleware and the log filter.
 
 The correlation primitive is one `ContextVar` plus the `X-Trace-Id` HTTP header; the
-metrics primitive is `prometheus-client`'s default registry. No OpenTelemetry here
-(`todo/021`). `prometheus-client` strips a trailing `_total` from a counter name and
-re-adds it on exposition, so `TOOL_CALLS` is scraped as `notekeeper_mcp_tool_calls_total`.
+metrics primitive is `prometheus-client`'s default registry. No OpenTelemetry here.
+`prometheus-client` strips a trailing `_total` from a counter name and re-adds it on
+exposition, so `TOOL_CALLS` is scraped as `notekeeper_mcp_tool_calls_total`.
 """
 
 from __future__ import annotations

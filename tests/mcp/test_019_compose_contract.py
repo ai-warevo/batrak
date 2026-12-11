@@ -129,7 +129,7 @@ def test_git_installed_in_mcp_image() -> None:
 
 def test_dockerignore_excludes_tmp_and_tests() -> None:
     ignored = set(_text(IGNORE_FILE).splitlines())
-    assert {".git", ".venv", ".env", "tests", "todo", "examples", "tmp", "vault"} <= ignored
+    assert {".git", ".venv", ".env", "tests", "examples", "tmp", "vault"} <= ignored
     assert "migrations" not in ignored  # server.py reads /app/migrations on startup
 
 
