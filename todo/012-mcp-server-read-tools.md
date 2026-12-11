@@ -194,3 +194,66 @@ uv run pytest tests/mcp/test_012_server_read.py -v
 uv run pytest -m "not eval"
 ```
 Optional live check (needs Postgres + a vault): `uv run python -m notekeeper_mcp` then `curl -s -X POST localhost:4242/mcp -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'` must list `search_vault` and `read_note`.
+
+## Result
+
+**Status:** DONE — new `src/notekeeper_mcp/server.py` (221 lines), `src/notekeeper_mcp/__main__.py`
+(24 lines) and `tests/mcp/test_012_server_read.py` (20 tests, in-process `mcp.Client`, no Postgres).
+A running `MCPServer` over Streamable HTTP at `/mcp` whose lifespan wires migrations → pool → startup
+reconcile → watcher → git worker, exposing `search_vault` and `read_note` with `<vault_note>` framing
+and `X-Client` attribution.
+
+**Gate (all green, no `NK_TEST_DB_DSN` — the lifespan test stubs every collaborator):**
+```
+uv run ruff check . && uv run ruff format --check .   All checks passed! / 45 files already formatted
+uv run mypy src tests                                Success: no issues found in 38 source files
+uv run lint-imports                                  Contracts: 2 kept, 0 broken.
+uv run pytest tests/mcp/test_012_server_read.py -q   20 passed
+uv run pytest -m "not eval"                          183 passed, 49 skipped
+ASGI smoke (host=0.0.0.0)                            routes ['/mcp'], Starlette
+```
+
+**Decisions / deviations worth knowing:**
+* **`apply_migrations` takes the DSN, not the pool** (task 006's real signature), so it runs *before*
+  `create_pool`: the pool's `init` callback registers the `vector` codec, which does not exist on a fresh
+  database. The guide's `apply_migrations(pool, …)` would fail on first boot.
+* **`create_server(lifespan=None)` factory** with a module-level `mcp = create_server()`: tools are
+  registered by `_register_read_tools(server)`, so tests mount a fake `AppContext` through an injected
+  lifespan instead of needing a database, a vault and a git repo. Import stays I/O-free.
+* **Wikilinks live *inside* the frame**, per hit, rather than on a trailing line after the last
+  `</vault_note>`. The guide asks for both a trailing links line *and* that the response ends with
+  `</vault_note>` — contradictory. `[[wiki targets]]` are extracted from note text, so keeping them in
+  the same quarantine is the safe resolution; `MCP_CONTRACT.md` §1 still gets its outgoing links.
+* The `heading` attribute is normalised (`heading="# Tasks"` → `heading="Tasks"`), matching the section
+  actually returned rather than echoing the caller's spelling.
+* **The guide's "final 16 KB guard" was dead code and is gone.** With the body capped at 12,000 chars and
+  `_attr` capping attributes at 512/256, the worst case is 12,826 bytes; a `min()` against 16,000 could
+  never trigger (a mutation removing it changed no test). NFR-01 is now structural and pinned by
+  `test_frame_never_exceeds_16kb` plus `test_frame_marks_truncation_after_escaping`.
+* Escaping happens **before** truncation, so the cap holds on the rendered length (12,000 chars of
+  `</vault_note>` grow by one char each) and the `[TRUNCATED]` marker fires exactly when text was cut.
+* `limit` is clamped in the tool (`clamp_limit`) as well as inside `hybrid_search`: the contract puts the
+  1..10 clamp on the tool, and the repository clamp is invisible to a stubbed repository.
+* `__main__.py` exposes `main()` (task 019's container CMD) and calls `uvicorn.run` on the app object,
+  since `MCPServer` has no `host`/`port` settings; `host` also selects the SDK's DNS-rebinding policy.
+* **Line budget for 013:** 221 lines now, leaving 79 of the 300-line cap for four mutation tools (~110).
+  Task 013's §0 escape hatch applies — move `_attr`/`_escape`/`frame_vault_note`/`client_id`/`_call` into
+  `notekeeper_mcp/formatting.py` rather than crossing the cap.
+* Extra test beyond the guide's 15: `test_lifespan_orders_startup_and_teardown` pins the three ordering
+  rules the guide calls easy to get wrong (migrations → pool → reconcile → watcher), teardown order, and
+  that `MIGRATIONS_SQL` really points at `migrations/001_init.sql` (a wrong `parents[N]` would only fail
+  at container start).
+
+**Mutation checks** (each source restored, `cmp`-clean afterwards):
+* `_escape` → identity → `test_frame_escapes_closing_tag_in_note_body` fails: a note can end its own
+  quarantine.
+* `limit=clamp_limit(limit)` → `limit=limit` → `test_search_vault_clamps_limit` fails.
+* `client_id` returning the raw header → `test_client_id_defaults_to_unknown` fails (newlines survive).
+* `read_note` skipping `resolve_vault_path` → `test_read_note_path_escape_raises` fails.
+* `NOTE_LIMIT = 12_000` → `20_000` → the 12,000-char truncation test *and* `test_frame_never_exceeds_16kb`
+  fail: the two caps are tied together.
+* `[TRUNCATED]` decided on the raw length instead of the escaped length →
+  `test_frame_marks_truncation_after_escaping` fails (silent truncation without a marker).
+* `_attr` no longer stripping `"` → `test_frame_strips_quotes_from_path_attribute` fails (attribute
+  breakout).
+* `heading` not normalised → `test_read_note_with_heading_returns_section_only` fails.
