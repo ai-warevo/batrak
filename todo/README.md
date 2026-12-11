@@ -19,6 +19,8 @@ SQL, and edge cases, the tests to write, and the commands that prove completion.
    uv run pytest -m "not eval"
    ```
 
+   Task **023** wraps these four commands in a root `Makefile` — `make ci-fast` is exactly them.
+
 3. Mark a row as `[x]` in the table only after all four commands pass.
 4. Do not start a new phase until the current phase's tasks are all `[x]`
    (`docs/ROADMAP.md` explicitly requires this).
@@ -36,9 +38,14 @@ export NK_TEST_DB_DSN=postgresql://notekeeper:notekeeper_secret_change_me@127.0.
 Tasks 014 and 020 additionally need a live MCP server; task 020 also needs a live `llama.cpp` at `:6969`. Task 014 uses a stub embedding server.
 Task 021's tests need no Docker except one DB-gated indexer-counter test; its compose/Grafana smoke needs the `observability` profile.
 
+From task **023** on, CI starts a throwaway Postgres for every run, so those 66 skips vanish there:
+the CI test command is `make test-live`, which fails outright when `NK_TEST_DB_DSN` is unset rather than
+reporting a green-but-blind suite.
+
 ## Granularity note
 
-The brief suggested "10–14 tasks"; this plan has **22**. The extra tasks come from the same
+The brief suggested "10–14 tasks"; this plan has **24** — the 22 phased tasks below plus the two
+cross-cutting addenda (`022`, `023`). The extra tasks come from the same
 1–3-file atomicity rule the brief itself imposes: Phases 3 and 4 contain deliverables that
 exceed 300 lines if merged (`AGENTS.md §2` caps source files at 300 lines), so splitting them
 keeps each unit implementable without a guess.
@@ -109,6 +116,33 @@ No other task touches more than 3 *source* modules, and no task mixes two unrela
 | Task | File | Status | Dependencies | Summary |
 | :-- | :-- | :-- | :-- | :-- |
 | 021 | [021-observability-prometheus-grafana.md](021-observability-prometheus-grafana.md) | [ ] | 018, 019 | `/metrics` on both services, `X-Trace-Id` correlation, optional `observability` compose profile with provisioned Grafana dashboard. |
+
+## Addendum — vault link format & fixture
+
+| Task | File | Status | Dependencies | Summary |
+| :-- | :-- | :-- | :-- | :-- |
+| 022 | [022-relative-markdown-links-and-example-vault.md](022-relative-markdown-links-and-example-vault.md) | [ ] | 004, 006, 009, 012, 020 | Relative Markdown links `[Label](path.md)` as the default link format, `[[wikilinks]]` behind `VAULT_WIKILINKS` (default off); sanitized fictional `examples/vault/` wired into core tests and Evals. |
+
+Run it **last**: it rewrites a contract (FR-A2) that `004`/`007`/`012` already implemented and
+re-points the `020` seeds at `examples/vault/`, so it must land after them to avoid two migrations.
+
+## Sanitized vault fixture (`examples/vault/`)
+
+A 100 % fictional mirror of the reference Obsidian vault (PARA layout, `.obsidian` settings with
+*Use [[Wikilinks]]* disabled, relative Markdown links, slash-hierarchical tags like `resource/obsidian`).
+It is the format contract for everything note-shaped: `tests/core/test_examples_vault_contract.py`
+guards it in the default gate (no wikilinks, every link resolves to a real file), and
+`tests/evals/conftest.py` reads `Projects/Demo.md` and `Daily/2026/2026-12-11.md` out of it as the live
+seeds. No real personal content, attachments, binaries, or `Scripts/` ever go there.
+
+## Addendum — CI / deployment readiness
+
+| Task | File | Status | Dependencies | Summary |
+| :-- | :-- | :-- | :-- | :-- |
+| 023 | [023-github-actions-ci-and-compose-smoke.md](023-github-actions-ci-and-compose-smoke.md) | [ ] | 001, 018, 019 | GitHub Actions for `batrak` via two new Python reusables in `ai-warevo/.github` (`check_python`: ruff/mypy/import-linter/300-line cap + full pytest against live pgvector; `smoke_compose`: image build + compose up + `/health` + MCP tool list), plus a repo `Makefile` as the single gate definition. |
+
+Landable any time after `019` — it gates future work, so earlier is better. It runs whatever tests exist at
+merge time, so it does not wait for `021`/`022`.
 
 ## Cross-cutting rules that every task encodes
 
