@@ -99,3 +99,78 @@ uv run pytest -m "not eval"
 awk 'END{print FILENAME, NR}' src/notekeeper_mcp/server.py     # must print <= 300
 ```
 All six contract tools must now be registered; `uv run python -c "import asyncio;from notekeeper_mcp.server import mcp;print([t.name for t in asyncio.run(mcp.list_tools())])"` prints exactly the six names. In mcp 2.x each item also exposes `.input_schema` (snake_case).
+
+## Result
+
+**Status:** DONE — the four mutation tools are registered (six total). `src/notekeeper_mcp/server.py`
+(253 lines, under the 300 cap), new `src/notekeeper_mcp/formatting.py` (71 lines, the §0 split) and
+`tests/mcp/test_013_server_mutations.py` (20 tests, in-process `mcp.Client` over a real `tmp_path` vault,
+real `GitSync`, recording pool). One shared bug fixed on the way: `GitSync.commit_paths` now tolerates a
+gone-and-never-committed pathspec (see below).
+
+**Gate (all green, no `NK_TEST_DB_DSN`):**
+```
+uv run ruff check . && uv run ruff format --check .   All checks passed! / 47 files already formatted
+uv run mypy src tests                                Success: no issues found in 40 source files
+uv run lint-imports                                  Contracts: 2 kept, 0 broken.
+uv run pytest tests/mcp/test_013_server_mutations.py  20 passed
+uv run pytest -m "not eval"                          204 passed, 49 skipped
+awk 'END{print NR}' src/notekeeper_mcp/server.py     253 (<= 300)
+list_tools()                                         ['search_vault', 'read_note', 'create_note',
+                                                      'append_to_note', 'update_section', 'delete_note']
+```
+
+**Decisions / deviations worth knowing:**
+* **§0 escape hatch used, but the guide's line estimate was stale.** `server.py` was 221 lines after 012
+  (not ~180), so the four tools pushed it to 307. `client_id`, `_attr`, `_escape`, `frame_vault_note` and
+  `_call` moved to `notekeeper_mcp/formatting.py`; `NOTE_LIMIT` and the tag constants went with them.
+  `test_012` now imports those three names from `formatting` (behaviour unchanged).
+* `client_id(ctx)` is typed `Context[Any, Any]` in `formatting.py`: it only reads the HTTP request, and
+  depending on `server.AppContext` would be a circular import. The docstring records why.
+* **The guide's test 1 expected `mcp(notekeeper): create …`; the real subject is `mcp(unknown): …`.**
+  Its own test 15 note says an in-process `Client` has no HTTP request, so `client_id` returns the
+  `unknown` fallback — there is no `notekeeper` value to attribute, and the MCP client-library name is
+  `"mcp"`, not our server name. Tests assert `mcp(unknown): …`; task 014 asserts the real `X-Client`
+  header over HTTP.
+* **`create_note` returns `Created <rel>` with no commit sha.** The guide asks for the sha, but task 011's
+  `VaultMutator.create_note` returns `str` and discards what `commit_paths` returns; adding a sha would
+  change a finished contract for a cosmetic gain.
+* `update_section`'s `heading` has **no default**, and the flat-schema test asserts it is in the schema's
+  `required` list — the "never rewrite the whole file" rule is enforced by the schema, not just the body.
+  An empty heading still reaches `VaultMutator`, which raises `[heading_not_found]`.
+* **`delete_note` order: `trash_note` → `delete_file` → return.** Purging first is caught by
+  `test_delete_note_missing_file_raises` (it would wipe index rows for a note that still exists); the
+  reverse failure leaves the bytes in `.trash/`, which is the safe direction.
+* Every tool resolves the caller path through `_rel` before delegating. `VaultMutator._resolve` re-jails,
+  so for create/append/update this is defence in depth (disabling it changes no observable behaviour —
+  a surviving mutation); for `delete_note` it is load-bearing, because the purge key must be canonical:
+  `"./Daily//x.md"` purges `"Daily/x.md"`. Pinned by `test_delete_note_purges_the_canonical_key`.
+* **Bug found and fixed at the shared root:** `GitSync.commit_paths` ran `git add -A -- <path>`, which
+  exits 128 for a path that is neither on disk nor in the index. `trash_note` therefore *moved* a
+  never-committed note into `.trash/` and then failed before the index purge — the deleted note kept
+  being returned by `search_vault` until the next reconcile, and the tool reported an error for a
+  deletion that had already happened. Reachable in production: only `create_note` commits, so any note
+  the user writes in Obsidian is untracked. Fix: `_stageable()` pre-filters pathspecs with
+  `git ls-files --cached --others` (ignored files stay listed, so `git add` still reports those instead
+  of silently dropping a note); regression test added to `tests/mcp/test_010_git_sync.py`.
+* Tag rules in `parse_tags_csv`: `#` stripped, case-insensitive dedupe in caller order, >64-char tags
+  dropped, empties dropped. Caller-supplied frontmatter still bypasses tags (task 011 behaviour) and
+  unsafe tags are still dropped by `_frontmatter` (task 011 ceiling).
+* An empty `content` on `append_to_note` is a no-op: `append_at_end`/`append_to_section` return the text
+  unchanged, `commit_paths` returns `None`, and the tool reports "Appended to …". The contract asks for
+  no validation here, so none was added.
+* Extra tests beyond the guide's 17: the six-tool/flat-schema/required-keys test (the DoD command as a
+  test), a `parse_tags_csv` unit test, and the canonical purge key test.
+
+**Mutation checks** (each source restored, `cmp`-clean afterwards):
+* `parse_tags_csv` without casefold dedupe → the parser test fails.
+* `parse_tags_csv` without the >64-char drop → the parser test fails.
+* `create_note` without the `EMPTY_CONTENT` guard → `test_create_note_rejects_empty_content` fails.
+* `create_note` passing `[]` instead of `parse_tags_csv(tags_csv)` → the tags test fails.
+* `update_section` giving `heading` a default → the schema `required` assertion fails.
+* `delete_note` without `delete_file` → the purge test fails.
+* `delete_note` purging before `trash_note` → `test_delete_note_missing_file_raises` fails.
+* `delete_note` purging with the raw caller path → the canonical-key test fails.
+* `_stageable` disabled (`return list(paths)`) → the new 010 regression test *and* the canonical-key test
+  fail with `pathspec 'Gone.md' did not match any files`.
+* Survived, as expected: dropping `_rel` from create/append/update (the mutator re-jails); see above.

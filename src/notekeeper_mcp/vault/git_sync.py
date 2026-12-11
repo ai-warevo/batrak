@@ -98,6 +98,20 @@ class GitSync:
             if code != 0:
                 raise ToolError(f"git init failed: {err.strip()[:200]}")
 
+    async def _stageable(self, paths: Sequence[str]) -> list[str]:
+        """Keep the pathspecs that match the index or the worktree.
+
+        `git add -A -- <gone and never committed>` exits 128 ("did not match any
+        files"). That is normal for `trash_note`: a note the user created outside the
+        MCP was never committed, so there is no removal to record. Ignored files stay
+        listed here, so `git add` still reports those instead of silently dropping one.
+        """
+        code, out, _ = await self._run("ls-files", "--cached", "--others", "--", *paths)
+        if code != 0:
+            return list(paths)  # let `git add` surface the real failure
+        known = set(out.splitlines())
+        return [path for path in paths if path in known]
+
     async def commit_paths(self, paths: Sequence[str], message: str) -> str | None:
         """Stage exactly `paths` (deletions included) and commit; `None` = nothing to do.
 
@@ -106,8 +120,9 @@ class GitSync:
         commit and break attribution.
         """
         async with self._lock:
-            if paths:
-                code, _, err = await self._run("add", "-A", "--", *paths)
+            stageable = await self._stageable(paths) if paths else []
+            if stageable:
+                code, _, err = await self._run("add", "-A", "--", *stageable)
                 if code != 0:
                     raise ToolError(f"git add failed: {err.strip()[:200]}")
             code, _, _ = await self._run("diff", "--cached", "--quiet")

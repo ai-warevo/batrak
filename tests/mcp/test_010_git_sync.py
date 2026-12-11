@@ -135,6 +135,21 @@ async def test_commit_paths_stages_deletions(tmp_path: Path) -> None:
     assert "D\ta.md" in _git(root, "show", "--name-status", "--format=", sha)
 
 
+async def test_commit_paths_tolerates_a_gone_untracked_path(tmp_path: Path) -> None:
+    """A note created outside the MCP was never committed: trashing it is a no-op commit.
+
+    `git add -A -- Gone.md` alone exits 128 ("did not match any files"), which used to
+    fail `trash_note` after the file had already moved into `.trash/`.
+    """
+    root, sync = await _vault(tmp_path)
+    _write(root / "a.md", "# A\n")
+    await sync.commit_paths(["a.md"], "mcp(claude): create a.md")
+    before = _git(root, "rev-list", "--count", "HEAD").strip()
+
+    assert await sync.commit_paths(["Gone.md"], "mcp(claude): delete Gone.md") is None
+    assert _git(root, "rev-list", "--count", "HEAD").strip() == before
+
+
 async def test_commit_paths_only_touches_given_paths(tmp_path: Path) -> None:
     root, sync = await _vault(tmp_path)
     _write(root / "a.md", "# A\n")

@@ -90,7 +90,7 @@ No other task touches more than 3 *source* modules, and no task mixes two unrela
 | Task | File | Status | Dependencies | Summary |
 | :-- | :-- | :-- | :-- | :-- |
 | 012 | [012-mcp-server-read-tools.md](012-mcp-server-read-tools.md) | [x] | 003, 005, 008, 009, 010, 011 | `MCPServer` lifespan wiring, `X-Client`, `<vault_note>` framing, `search_vault` + `read_note`. |
-| 013 | [013-mcp-server-mutation-tools.md](013-mcp-server-mutation-tools.md) | [ ] | 011, 012 | `create_note`, `append_to_note`, `update_section`, `delete_note` with commit attribution. |
+| 013 | [013-mcp-server-mutation-tools.md](013-mcp-server-mutation-tools.md) | [x] | 011, 012 | `create_note`, `append_to_note`, `update_section`, `delete_note` with commit attribution. |
 | 014 | [014-mcp-flat-schema-contract-and-e2e.md](014-mcp-flat-schema-contract-and-e2e.md) | [ ] | 013, 006 | Flat-schema contract test + real Streamable HTTP e2e for all six tools. |
 
 ## Phase 4 — Telegram bot, LangGraph, tracing, evals

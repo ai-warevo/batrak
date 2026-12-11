@@ -22,14 +22,9 @@ from mcp.types import CallToolResult, TextContent
 from mcp import Client
 from notekeeper_core.models import SearchHit
 from notekeeper_mcp import server as server_module
+from notekeeper_mcp.formatting import NOTE_LIMIT, client_id, frame_vault_note
 from notekeeper_mcp.indexer.watcher import VaultIndexer
-from notekeeper_mcp.server import (
-    NOTE_LIMIT,
-    AppContext,
-    client_id,
-    create_server,
-    frame_vault_note,
-)
+from notekeeper_mcp.server import AppContext, create_server
 from notekeeper_mcp.storage.embedder import EmbeddingClient
 from notekeeper_mcp.vault.git_sync import GitSync
 from notekeeper_mcp.vault.mutator import VaultMutator
@@ -310,7 +305,8 @@ async def test_list_tools_contains_read_tools(harness: _Harness) -> None:
     async with _client(harness) as client:
         tools = await client.list_tools()
 
-    assert {tool.name for tool in tools.tools} == {"search_vault", "read_note"}
+    # Task 013 adds the mutation tools; the complete contract set is pinned there.
+    assert {"search_vault", "read_note"} <= {tool.name for tool in tools.tools}
 
 
 async def test_lifespan_orders_startup_and_teardown(

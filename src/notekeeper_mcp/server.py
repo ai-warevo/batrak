@@ -1,4 +1,4 @@
-"""The MCP `MCPServer`: lifespan wiring, `<vault_note>` framing and the read tools.
+"""The MCP `MCPServer`: lifespan wiring and the six vault tools (contract §1-§6).
 
 Everything stateful is built once in `_lifespan` (migrations → pool → startup
 reconcile → watcher → git worker) and handed to the tools through
@@ -10,14 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
-from mcp.server.mcpserver.exceptions import ToolError as MCPToolError
 
 from notekeeper_core.models import ToolError as CoreToolError
 from notekeeper_core.models import ToolErrorCode
@@ -28,12 +27,14 @@ from notekeeper_core.path_jail import (
 )
 from notekeeper_core.section_patcher import extract_section
 from notekeeper_mcp.config import load_settings
+from notekeeper_mcp.formatting import _call, client_id, frame_vault_note
 from notekeeper_mcp.indexer.watcher import VaultIndexer, WatcherService
 from notekeeper_mcp.storage.embedder import EmbeddingClient
 from notekeeper_mcp.storage.repository import (
     apply_migrations,
     clamp_limit,
     create_pool,
+    delete_file,
     hybrid_search,
 )
 from notekeeper_mcp.vault.git_sync import GitSync
@@ -42,11 +43,6 @@ from notekeeper_mcp.vault.mutator import VaultMutator
 log = logging.getLogger(__name__)
 
 MIGRATIONS_SQL = Path(__file__).resolve().parents[2] / "migrations" / "001_init.sql"
-# `docs/MCP_CONTRACT.md` §2: note bodies are capped at 12,000 chars, which keeps a
-# framed response well inside NFR-01's 16 KB limit (see `frame_vault_note`).
-NOTE_LIMIT = 12_000
-_CLOSE_TAG = "</vault_note>"
-_OPEN_TAG = "<vault_note"
 
 
 @dataclass
@@ -100,53 +96,9 @@ async def _lifespan(server: MCPServer[AppContext]) -> AsyncIterator[AppContext]:
         await pool.close()
 
 
-def client_id(ctx: Context[AppContext, Any]) -> str:
-    """Caller identity for commit attribution, bounded and printable.
-
-    This string ends up inside a `git commit -m` argument: control characters and
-    length must be trimmed here rather than trusted from a 4 KB header.
-    """
-    request = getattr(ctx.request_context, "request", None)
-    raw = (request.headers.get("x-client") if request is not None else None) or "unknown"
-    cleaned = "".join(ch for ch in raw if 32 < ord(ch) < 127)[:32].strip()
-    return cleaned or "unknown"
-
-
-def _attr(value: str) -> str:
-    """Strip the characters that would terminate the attribute or the tag early."""
-    return "".join(ch for ch in value if ch not in '"<>\n\r')[:512]
-
-
-def _escape(text: str) -> str:
-    """A note that contains the delimiters must not be able to end its own quarantine."""
-    return text.replace(_CLOSE_TAG, r"<\/vault_note>").replace(_OPEN_TAG, r"<\vault_note")
-
-
-def frame_vault_note(path: str, body: str, heading: str = "", *, limit: int = NOTE_LIMIT) -> str:
-    """Wrap untrusted note text in `<vault_note>` (`AGENTS.md` §3, FR-A4).
-
-    NFR-01 (16 KB) holds structurally: a body capped at 12,000 chars plus at most
-    ~800 bytes of `_attr`-capped attributes and a 13-byte marker stays under 13 KB.
-    """
-    attrs = f'path="{_attr(path)}"'
-    if heading:
-        attrs += f' heading="{_attr(heading)[:256]}"'
-    head, tail = f"<vault_note {attrs}>\n", "\n</vault_note>"
-    # Escape first, then truncate: the cap must hold on the *rendered* length, and
-    # 12,000 chars of `</vault_note>` would otherwise grow by 1 char per occurrence.
-    escaped = _escape(body)
-    text = escaped[:limit]
-    if len(escaped) > limit:
-        text += "\n[TRUNCATED]"
-    return head + text + tail
-
-
-async def _call(action: Callable[[], Awaitable[str]]) -> str:
-    """Render a core `ToolError` as an MCP tool error: `isError: true`, message intact."""
-    try:
-        return await action()
-    except CoreToolError as err:
-        raise MCPToolError(str(err)) from err
+def _rel(app: AppContext, path: str) -> str:
+    """Jail the caller's path and return the vault-relative key git, Postgres and errors use."""
+    return to_vault_relative(app.root, resolve_vault_path(app.root, path, require_md=True))
 
 
 def _register_read_tools(server: MCPServer[AppContext]) -> None:
@@ -192,11 +144,90 @@ def _register_read_tools(server: MCPServer[AppContext]) -> None:
             app = ctx.request_context.lifespan_context
             # Jail first: `mutator.read_text` would also refuse, but the relative path
             # is needed for the frame attribute and for heading errors.
-            rel = to_vault_relative(app.root, resolve_vault_path(app.root, path, require_md=True))
+            rel = _rel(app, path)
             text = await app.mutator.read_text(rel)
             wanted = heading.strip()
             body = extract_section(text, wanted, path=rel).full_text if wanted else text
             return frame_vault_note(rel, body, wanted.lstrip("#").strip())
+
+        return await _call(run)
+
+
+def parse_tags_csv(raw: str) -> list[str]:
+    """`tags_csv` is flat because MCP inputs must be flat primitives (`AGENTS.md` §2).
+
+    Dedupes case-insensitively in caller order (the chunker's rule, task 004) and drops
+    anything over 64 chars: these strings land inside a YAML flow sequence.
+    """
+    seen: set[str] = set()
+    tags: list[str] = []
+    for item in raw.split(","):
+        tag = item.strip().lstrip("#").strip()
+        if not tag or len(tag) > 64 or tag.casefold() in seen:
+            continue
+        seen.add(tag.casefold())
+        tags.append(tag)
+    return tags
+
+
+def _register_write_tools(server: MCPServer[AppContext]) -> None:
+    """Every mutation goes through `VaultMutator`: jail, per-file lock, atomic write, commit.
+
+    No tool here touches the network: `run_forever` publishes (`AGENTS.md` §3).
+    """
+
+    @server.tool(description="Create a new markdown note with optional YAML frontmatter tags.")
+    async def create_note(
+        ctx: Context[AppContext, Any], path: str, content: str, tags_csv: str = ""
+    ) -> str:
+        async def run() -> str:
+            if not content.strip():
+                raise CoreToolError("Content must not be empty.", code=ToolErrorCode.EMPTY_CONTENT)
+            app = ctx.request_context.lifespan_context
+            # `create_note` fails on an existing file: overwrites are the anti-pattern
+            # the contract routes through `update_section`/`append_to_note` instead.
+            return await app.mutator.create_note(
+                _rel(app, path), content, parse_tags_csv(tags_csv), client_id(ctx)
+            )
+
+        return await _call(run)
+
+    @server.tool(description="Append text to the end of a note or under a specific heading.")
+    async def append_to_note(
+        ctx: Context[AppContext, Any], path: str, content: str, heading: str = ""
+    ) -> str:
+        async def run() -> str:
+            app = ctx.request_context.lifespan_context
+            return await app.mutator.append_text(
+                _rel(app, path), content, heading.strip(), client_id(ctx)
+            )
+
+        return await _call(run)
+
+    @server.tool(description="Replace the body of a specific heading section in an existing note.")
+    async def update_section(
+        ctx: Context[AppContext, Any], path: str, heading: str, new_content: str
+    ) -> str:
+        async def run() -> str:
+            app = ctx.request_context.lifespan_context
+            # No default and no "whole file" branch: an empty heading must fail in the
+            # mutator, because this tool is destructive and IDE clients skip the bot gate.
+            return await app.mutator.update_section(
+                _rel(app, path), heading.strip(), new_content, client_id(ctx)
+            )
+
+        return await _call(run)
+
+    @server.tool(description="Move a note to the vault .trash folder and remove it from the index.")
+    async def delete_note(ctx: Context[AppContext, Any], path: str) -> str:
+        async def run() -> str:
+            app = ctx.request_context.lifespan_context
+            rel = _rel(app, path)
+            summary = await app.mutator.trash_note(rel, client_id(ctx))
+            # Soft delete first, then unindex: if the purge fails the bytes are still in
+            # `.trash/`, and until it succeeds search would keep serving a deleted note.
+            await delete_file(app.pool, rel)
+            return summary
 
         return await _call(run)
 
@@ -215,6 +246,7 @@ def create_server(lifespan: Lifespan | None = None) -> MCPServer[AppContext]:
         lifespan=lifespan or _lifespan,
     )
     _register_read_tools(server)
+    _register_write_tools(server)
     return server
 
 
