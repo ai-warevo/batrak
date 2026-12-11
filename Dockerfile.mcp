@@ -1,0 +1,33 @@
+# `notekeeper_mcp`: MCP Streamable HTTP server + vault indexer.
+# Build from the repository root: `docker compose build notekeeper-mcp`.
+FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim AS builder
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
+WORKDIR /app
+
+# Dependency layer first, from manifests + lock only, so editing source does not
+# reinstall third-party packages. `--frozen` makes the build match `uv.lock`.
+COPY pyproject.toml uv.lock ./
+COPY src/notekeeper_core/pyproject.toml src/notekeeper_core/pyproject.toml
+COPY src/notekeeper_mcp/pyproject.toml src/notekeeper_mcp/pyproject.toml
+COPY src/notekeeper_bot/pyproject.toml src/notekeeper_bot/pyproject.toml
+RUN uv sync --frozen --no-dev --no-install-workspace
+
+# Then the source, installed editable: the venv records /app/src paths, which the
+# runtime stage copies verbatim. `migrations/` is resolved by server.py as
+# `Path(__file__).parents[2] / "migrations"`, i.e. /app/migrations here.
+COPY src/ src/
+COPY migrations/ migrations/
+RUN uv sync --frozen --no-dev
+
+FROM python:3.12-slim-bookworm
+# git is required by git_sync.py; a non-root user keeps vault files host-friendly.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+RUN useradd --create-home --uid 10001 notekeeper
+WORKDIR /app
+COPY --from=builder --chown=notekeeper:notekeeper /app /app
+USER notekeeper
+ENV PATH="/app/.venv/bin:$PATH" VAULT_ROOT=/vault
+EXPOSE 4242
+CMD ["python", "-m", "notekeeper_mcp"]

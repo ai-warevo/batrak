@@ -173,3 +173,96 @@ curl -s localhost:4242/health && curl -s localhost:8080/health
 docker compose logs notekeeper-mcp | tail -20
 ```
 `curl` must print `{"status":"ok","service":"notekeeper_mcp"}` and `{"status":"ok","service":"notekeeper_bot"}`. Then stop with `docker compose down` (keep the volume; use `down -v` only when resetting Postgres data).
+
+## Result
+
+**Status:** DONE — `Dockerfile.mcp` (33 lines), `Dockerfile.bot` (27), `.dockerignore` (18),
+`docker-compose.yml` (23 → 77: the postgres service is unchanged, the two app services are added),
+`tests/mcp/test_019_compose_contract.py` (134 lines, 15 tests: the guide's 14 plus the migrations
+copy), and `/vault/` in `.gitignore`.
+
+**Gate (all green):**
+```
+uv run ruff check . && uv run ruff format --check .   All checks passed! / 65 files already formatted
+uv run mypy src tests                                Success: no issues found in 58 source files
+uv run lint-imports                                  Contracts: 2 kept, 0 broken.
+uv run pytest tests/mcp/test_019_compose_contract.py 15 passed
+uv run pytest -m "not eval"                          309 passed, 66 skipped
+docker compose config --quiet                        exit 0 (real compose CLI, see deviations)
+docker compose build                                 batrak-notekeeper-mcp 558 MB / batrak-notekeeper-bot 438 MB
+docker compose up -d --wait postgres notekeeper-mcp  notekeeper-mcp Up (healthy), postgres Up (healthy)
+```
+
+Live-run evidence, all from the compose stack (then `docker compose down -v`, volume removed):
+```
+docker exec notekeeper-mcp python -c urlopen(.../health)   {"status":"ok","service":"notekeeper_mcp"}
+docker compose exec postgres psql -c '\dt'                indexed_files, note_chunks (both owned by notekeeper)
+docker compose logs notekeeper-mcp                        startup index reconciled; session manager started;
+                                                          Uvicorn running on http://0.0.0.0:4242; GET /health 200
+                                                          git remote sync disabled: no 'origin' remote
+```
+The vault `/vault/.git` was created by uid 10001 inside the bind mount, and a source-owned repo
+(uid 1000) reproduced `fatal: detected dubious ownership` for uid 10001; after the two commands the
+compose service runs (`git config --global --add safe.directory /vault` with `GIT_CONFIG_GLOBAL`)
+`git status` reports `## No commits yet on main`. The `GIT_CONFIG_GLOBAL` + `safe.directory` pair is
+load-bearing, not decorative.
+
+**Decisions / deviations worth knowing:**
+* `uv sync --frozen` on the guide's second (source) stage would not have installed anything: the flag
+  is `--no-install-workspace`, so the second sync must drop it (`uv sync --frozen --no-dev`). With the
+  guide's duplicate command the images would build but `python -m notekeeper_mcp` would fail on
+  `import notekeeper_core`; the fix installs all three workspace members editable, and the image check
+  printed `notekeeper_mcp.__file__ = /app/src/notekeeper_mcp/__init__.py`.
+* The guide never copies `migrations/`, yet `server.py` resolves the DDL as
+  `Path(__file__).parents[2] / "migrations" / "001_init.sql"` — `/app/migrations/001_init.sql` in the
+  image. Without `COPY migrations/ migrations/` the first `_lifespan` dies with `FileNotFoundError`;
+  the copy is pinned by `test_mcp_image_copies_migrations`, and inside the image the file exists.
+* Health checks live in `docker-compose.yml` only (the guide put a `HEALTHCHECK` in both Dockerfiles
+  as well). `depends_on: condition: service_healthy` consumes the compose healthcheck; a second copy
+  in the image is the same command to keep in sync. The check uses `python -c urllib`, not `curl`,
+  which the slim image does not ship.
+* The MCP `command` ends with `exec python -m notekeeper_mcp` (the guide omitted `exec`). Without it
+  `docker stop` signals the `sh` wrapper instead of uvicorn, losing the graceful lifespan shutdown.
+* `vault/` is now ignored in `.gitignore` and `.dockerignore` (not in the task's file list): the
+  default `${VAULT_HOST_PATH:-./vault}` would otherwise drop an entire Obsidian vault into the repo,
+  and the next `docker compose build` would tar it into the build context.
+* `.env.example` has a pre-existing uncommitted one-line change (`AI_EMBED_MODEL`) that this task did
+  not make and did not stage; the contract test only reads that file for token-shaped values.
+* The bot image has no `git`/apt layer (it never touches the vault); only the MCP image installs
+  `git ca-certificates` before switching to `USER notekeeper`.
+* `notekeeper-mcp` uses `extra_hosts: host.docker.internal:host-gateway` like the bot, so
+  `${AI_EMBED_URL}` reaches the host's llama.cpp on Linux as well as Docker Desktop.
+
+**Mutation sweep (`tests/mcp/test_019_compose_contract.py` after each edit):**
+
+| Mutation | Caught by |
+| :--- | :--- |
+| MCP `DB_DSN` host `postgres` → `localhost` | `test_mcp_dsn_points_at_service_name` |
+| bot `MCP_URL` → `localhost` | `test_bot_mcp_url_points_at_service_name` |
+| `TG_BOT_TOKEN` loses its `:?` fail-fast form | `test_required_interpolated_vars_fail_fast` |
+| MCP healthcheck moved to port 8080 | `test_healthchecks_reference_the_right_ports` |
+| MCP vault volume removed | `test_vault_mounted_only_in_mcp_service` |
+| bot waits for a *healthy* MCP instead of *started* | `test_mcp_depends_on_healthy_postgres` |
+| `COPY migrations/` removed from `Dockerfile.mcp` | `test_mcp_image_copies_migrations` |
+| `USER root` added after `USER notekeeper` | `test_dockerfiles_run_as_non_root` |
+| `git` dropped from the MCP apt install | `test_git_installed_in_mcp_image` |
+| bot `CMD` switched to `notekeeper_mcp` | `test_commands_match_entrypoints` |
+| builder base image switched to `python3.13` | `test_dockerfiles_pin_python_312` |
+| `tmp` removed from `.dockerignore` | `test_dockerignore_excludes_tmp_and_tests` |
+| token-shaped value added to `.env.example` | `test_no_secrets_committed_in_compose` |
+| first `uv sync` loses `--frozen` | `test_dockerfiles_use_frozen_sync` |
+
+14 of 14 mutations were caught.
+
+**Environment deviation:** this sandbox has no `compose` CLI plugin (task 006 hit the same wall), and
+`~/.docker` is read-only — so a compose v5.8.1 plugin was downloaded to `/tmp/nk-docker/cli-plugins`
+and used via `DOCKER_CONFIG=/tmp/nk-docker`, which made `config`, `build` and `up --wait` real
+instead of text-only. Docker Desktop's daemon has its own VM filesystem, so a bind-mount source path
+resolves inside the VM, not in this workspace: the vault dir for the live run was created by the
+daemon as root-owned, `chmod 777`-ed through a one-shot helper container, and removed the same way;
+the temporary `.vault-019` path was deleted from the workspace and `docker compose down -v` left no
+containers, network or volume behind. The bot service was deliberately **not** started: `.env` holds
+a live Telegram token and `restart: unless-stopped` would poll Telegram from this machine. Its image
+was verified instead by importing `notekeeper_bot.__main__` as uid 10001 (`/app/src/...`, no dev
+deps) and by `python -m notekeeper_bot` exiting 1 with a `ValidationError` naming both required
+settings — the fail-fast path from task 018, now inside the real image.

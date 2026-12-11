@@ -1,5 +1,7 @@
-# Single PostgreSQL 17 + pgvector database for both `notekeeper_mcp` and `notekeeper_bot`.
-# Task 019 adds the `notekeeper-mcp` / `notekeeper-bot` services to this same file.
+# Single PostgreSQL 17 + pgvector database for both `notekeeper_mcp` and `notekeeper_bot`,
+# plus the two application services. `docker compose up -d` starts the whole stack.
+# `.env` (git-ignored) supplies secrets and may set `VAULT_HOST_PATH` (default `./vault`)
+# and `AI_LLM_MODEL`.
 services:
   postgres:
     image: pgvector/pgvector:pg17
@@ -14,6 +16,62 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  notekeeper-mcp:
+    build: { context: ., dockerfile: Dockerfile.mcp }
+    environment:
+      VAULT_ROOT: /vault
+      # Service names are the compose DNS names: `postgres`, never localhost.
+      DB_DSN: postgresql://${DB_USER:-notekeeper}:${DB_PASSWORD:-notekeeper_secret_change_me}@postgres:5432/${DB_NAME:-notekeeper}
+      # llama.cpp embeddings run on the host, not in a container.
+      AI_EMBED_URL: http://host.docker.internal:6970/v1/embeddings
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: "4242"
+      VAULT_GIT_SYNC_INTERVAL_SEC: "300"
+      # Keep the container's git config in /tmp: the bind-mounted vault is owned by the
+      # host uid, so mark /vault trusted (`command` below) instead of letting git fail
+      # every call with "detected dubious ownership".
+      GIT_CONFIG_GLOBAL: /tmp/gitconfig
+    ports: ["4242:4242"]
+    # This host directory must exist and be writable by uid 10001 of the image
+    # (`mkdir -p vault && chown 10001 vault`), otherwise mutations and git sync fail.
+    volumes: ["${VAULT_HOST_PATH:-./vault}:/vault"]
+    # `exec` hands `docker stop`'s SIGTERM to the server, so the lifespan shuts down cleanly.
+    command: ["sh", "-c", "git config --global --add safe.directory /vault && exec python -m notekeeper_mcp"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request as u;u.urlopen('http://127.0.0.1:4242/health',timeout=3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: unless-stopped
+
+  notekeeper-bot:
+    build: { context: ., dockerfile: Dockerfile.bot }
+    environment:
+      # `:?` makes `docker compose up` fail fast with a readable message instead of
+      # starting a bot that silently answers nobody.
+      TG_BOT_TOKEN: ${TG_BOT_TOKEN:?set TG_BOT_TOKEN in .env}
+      TG_ALLOWED_USER_IDS: ${TG_ALLOWED_USER_IDS:?set TG_ALLOWED_USER_IDS in .env}
+      AI_LLM_URL: http://host.docker.internal:6969/v1
+      AI_LLM_MODEL: ${AI_LLM_MODEL:-gemma-3-12b-it}
+      MCP_URL: http://notekeeper-mcp:4242/mcp
+      DB_DSN: postgresql://${DB_USER:-notekeeper}:${DB_PASSWORD:-notekeeper_secret_change_me}@postgres:5432/${DB_NAME:-notekeeper}
+    ports: ["8080:8080"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request as u;u.urlopen('http://127.0.0.1:8080/health',timeout=3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      postgres: { condition: service_healthy }
+      # Started, not healthy: the MCP bridge retries its session lazily, and a brief
+      # MCP restart must not crash-loop the bot.
+      notekeeper-mcp: { condition: service_started }
+    restart: unless-stopped
 
 volumes:
   nk_pg:

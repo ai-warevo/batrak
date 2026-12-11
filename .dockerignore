@@ -1,0 +1,18 @@
+# Keep the build context small and secret-free; `migrations/` must NOT be excluded
+# (the MCP image reads /app/migrations/001_init.sql at startup).
+.git
+.venv
+**/__pycache__
+**/*.pyc
+tests
+docs
+todo
+tmp
+data
+vault
+.env
+.mypy_cache
+.ruff_cache
+.pytest_cache
+.hypothesis
+.import_linter_cache

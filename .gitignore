@@ -72,6 +72,10 @@ data/
 # Local runtime config (copy of config.json.example, contains secrets)
 /config.json
 
+# Docker Compose default bind mount for the Obsidian vault (`VAULT_HOST_PATH` usually
+# points outside the repo, but `docker compose up` with no override creates ./vault).
+/vault/
+
 # Python / uv
 .venv/
 __pycache__/
