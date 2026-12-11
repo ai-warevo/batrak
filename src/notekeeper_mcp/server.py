@@ -1,4 +1,4 @@
-"""The MCP `MCPServer`: lifespan wiring and the six vault tools (contract §1-§6).
+"""The MCP `MCPServer`: lifespan wiring, the six vault tools (contract §1-§6) and `/health`.
 
 Everything stateful is built once in `_lifespan` (migrations → pool → startup
 reconcile → watcher → git worker) and handed to the tools through
@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 from notekeeper_core.models import ToolError as CoreToolError
 from notekeeper_core.models import ToolErrorCode
@@ -60,6 +62,7 @@ class AppContext:
 @asynccontextmanager
 async def _lifespan(server: MCPServer[AppContext]) -> AsyncIterator[AppContext]:
     """Start the stack in dependency order and tear it down in reverse."""
+    global runtime  # the raw `/health` route cannot see the lifespan state
     settings = load_settings()
     root = normalize_vault_root(settings.vault_root)
     # Migrations own their own connection and must precede the pool: the pool's
@@ -78,7 +81,7 @@ async def _lifespan(server: MCPServer[AppContext]) -> AsyncIterator[AppContext]:
     sync_task = asyncio.create_task(git.run_forever(stop))
     watcher.start()
     try:
-        yield AppContext(
+        app = AppContext(
             root=root,
             pool=pool,
             embedder=embedder,
@@ -86,7 +89,10 @@ async def _lifespan(server: MCPServer[AppContext]) -> AsyncIterator[AppContext]:
             git=git,
             mutator=VaultMutator(root, git),
         )
+        runtime = app
+        yield app
     finally:
+        runtime = None
         await watcher.stop()
         stop.set()
         try:
@@ -94,6 +100,25 @@ async def _lifespan(server: MCPServer[AppContext]) -> AsyncIterator[AppContext]:
         except TimeoutError:
             log.warning("git sync worker did not stop within 10s")
         await pool.close()
+
+
+# One intentional piece of mutable module state: a custom ASGI route cannot reach the
+# lifespan context the tools get from `ctx.request_context`, so `_lifespan` publishes
+# it here. Cleared on shutdown, which is exactly the "degraded" case.
+runtime: AppContext | None = None
+
+
+async def health(request: Request) -> JSONResponse:
+    """Liveness probe for compose: 200 only while the index database answers."""
+    db_ok = False
+    if runtime is not None:
+        try:
+            db_ok = await runtime.pool.fetchval("SELECT 1") == 1
+        except Exception:  # a dead pool is a degraded service, not a 500
+            db_ok = False
+    # Secret hygiene: status and service only, never the DSN, the vault root or counts.
+    body = {"status": "ok" if db_ok else "degraded", "service": "notekeeper_mcp"}
+    return JSONResponse(body, status_code=200 if db_ok else 503)
 
 
 def _rel(app: AppContext, path: str) -> str:
@@ -247,6 +272,8 @@ def create_server(lifespan: Lifespan | None = None) -> MCPServer[AppContext]:
     )
     _register_read_tools(server)
     _register_write_tools(server)
+    # `custom_route` is the framework's own hook: no second web framework, no auth.
+    server.custom_route("/health", methods=["GET"])(health)
     return server
 
 

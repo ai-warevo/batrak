@@ -182,3 +182,77 @@ uv run python -m notekeeper_mcp &            # then:
 curl -s localhost:4242/health                 # -> {"status":"ok","service":"notekeeper_mcp"}
 curl -s localhost:8080/health                 # -> {"status":"ok","service":"notekeeper_bot"}
 ```
+
+## Result
+
+**Status:** DONE — `src/notekeeper_mcp/server.py` (253 → 280 lines: the `/health` route plus the
+module-level `runtime` handle, cap 300) and `src/notekeeper_bot/__main__.py` (109 lines, cap 110),
+with `tests/bot/test_018_health.py` (13 tests: the 11 from the guide plus the two paths it left
+uncovered — degraded before the lifespan ran, and the lifespan publishing/clearing the handle).
+
+**Gate (all green):**
+```
+uv run ruff check . && uv run ruff format --check .   All checks passed! / 64 files already formatted
+uv run mypy src tests                                Success: no issues found in 57 source files
+uv run lint-imports                                  Contracts: 2 kept, 0 broken. (66 files, 159 deps)
+uv run pytest tests/bot/test_018_health.py           13 passed
+uv run pytest -m "not eval"                          294 passed, 66 skipped
+```
+
+**Decisions / deviations worth knowing:**
+* The bot's `amain()` calls `build_dispatcher(deps)` (task 017) instead of the guide's inline
+  `Dispatcher(...)` + `update.outer_middleware` + `include_router` triple. Test 10 then drives the
+  real `amain()` with every collaborator faked except the dispatcher assembly: it asserts on the
+  `dp.update.outer_middleware` list that `amain` actually built, that `sub_routers` is non-empty, and
+  the shutdown order. A test that rebuilt the dispatcher itself would prove nothing about §2.
+* `await model.close()` is added (guide §2 omits it): `AsyncOpenAI` owns an httpx client pool and
+  this is the only place that can release it. Pinned by the shutdown-order assertion.
+* `/health` is registered inside `create_server()`, not only on the module-level `mcp`, so
+  test-constructed servers serve it too. `runtime` remains the one intentional piece of mutable
+  module state; the lifespan publishes it before `yield` and clears it in `finally` — a cleared
+  handle *is* the "degraded" answer, not an error.
+* `AsyncPostgresSaver(pool)` needs `# type: ignore[arg-type]`. The pool is built with
+  `kwargs={"row_factory": dict_row}` and psycopg's constructor types cannot see that (the same
+  blindness `tracing.py` documents for `fetchone`/`fetchall`).
+* One startup line, `bot starting; health on port %d`, gives NFR-03 an actual structured record and
+  keeps `test_configure_logging_does_not_leak_secrets` honest: it spies `logging.basicConfig` (the
+  call is what installs INFO + the single-line format) and then asserts neither the token nor
+  `DB_DSN` appears in the captured text.
+* The first draft was 114 lines, over the 110 cap; trimmed by shortening the module docstring,
+  hoisting the format string into `LOG_FORMAT` and the bot defaults into a local, rather than
+  splitting the `/health` sidecar into another module.
+
+**Mutation sweep (`tests/bot/test_018_health.py` after each edit):**
+
+| Mutation | Caught by |
+| :--- | :--- |
+| `/health` row check dropped (`== 1` → `True`) | `test_mcp_health_degraded_when_db_down` |
+| `/health` 503 → 200 | `test_mcp_health_degraded_when_db_down` |
+| `/health` lets a pool failure escape | `test_mcp_health_degraded_when_db_down` |
+| `/health` missing-runtime guard removed | **equivalent mutant** — see below |
+| `/health` status `degraded` → `down` | `test_mcp_health_degraded_when_db_down`, `test_mcp_health_degraded_before_lifespan` |
+| `/health` service name changed | `test_mcp_health_ok_with_stub_pool` |
+| route registered under `/healthz` | `test_mcp_health_route_registered` |
+| route never registered | `test_mcp_health_route_registered` |
+| lifespan never publishes `runtime` | `test_lifespan_publishes_and_clears_runtime` |
+| lifespan never clears `runtime` | `test_lifespan_publishes_and_clears_runtime` |
+| gate moved from `update` to `message` | `test_auth_middleware_applied_before_router` |
+| health probe never stopped | `test_auth_middleware_applied_before_router` |
+| MCP bridge never closed | `test_auth_middleware_applied_before_router` |
+| LLM client never closed | `test_auth_middleware_applied_before_router` |
+| pool never closed | `test_auth_middleware_applied_before_router` |
+| checkpointer tables not created | `test_auth_middleware_applied_before_router` |
+| `drop_pending_updates=False` | `test_auth_middleware_applied_before_router` |
+| health probe never started | `test_auth_middleware_applied_before_router` |
+| `basicConfig` becomes a no-op | `test_configure_logging_does_not_leak_secrets` |
+| `configure_logging()` never called | `test_configure_logging_does_not_leak_secrets` |
+| port constant 8080 → 8081 | `test_bot_health_port_is_8080` |
+
+20 of 21 mutations were caught. The survivor — deleting the `if runtime is not None:` fast path —
+is an **equivalent mutant**: with the guard replaced by `if True:`, reading `runtime.pool` on a
+cleared handle raises `AttributeError` inside the same `try`, so the answer is still 503
+`degraded`. The guard is kept for readers (and as a typed early exit), not for behaviour.
+
+**Environment deviation:** none needed — every task-018 test runs without PostgreSQL, `llama.cpp` or
+Telegram (the lifespan test fakes the stack like `test_012` does), so the full suite passed without
+`NK_TEST_DB_DSN` and no live-DB container was started or removed.
