@@ -206,3 +206,81 @@ uv run pytest -m "not eval"
 awk 'END{print FILENAME, NR}' src/notekeeper_bot/graph/workflow.py   # must be <= 300
 ```
 The three branches of test 6/7/8 are the Phase-4 acceptance criterion for the review flow; all three must pass before task 017.
+
+## Result
+
+**Status:** DONE — `src/notekeeper_bot/graph/state.py` (32 lines), `graph/workflow.py` (290 lines, cap
+300), `graph/__init__.py`, and `tests/bot/test_016_graph.py` (27 tests: 26 behaviour cases on
+`InMemorySaver` + 1 DB-gated restart case). `lint-imports` still prints `Contracts: 2 kept, 0 broken`:
+the graph imports only `notekeeper_core`, `langgraph`, `openai` and task-015 modules.
+
+**Gate (all green; the DB-gated run with a live `pgvector/pgvector:pg17`):**
+```
+uv run ruff check . && uv run ruff format --check .   All checks passed! / 57 files already formatted
+uv run mypy src tests                                Success: no issues found in 50 source files
+uv run lint-imports                                  Contracts: 2 kept, 0 broken.
+uv run pytest tests/bot/test_016_graph.py           26 passed, 1 skipped   (no NK_TEST_DB_DSN)
+NK_TEST_DB_DSN=... pytest tests/bot/test_016_graph.py  27 passed
+uv run pytest -m "not eval"                          253 passed, 66 skipped
+NK_TEST_DB_DSN=... uv run pytest -m "not eval"       319 passed
+awk 'END{print FILENAME, NR}' graph/workflow.py      graph/workflow.py 290
+```
+
+**Decisions / deviations worth knowing:**
+* **The model is the raw `AsyncOpenAI`** (as task 018's guide wires it: `build_graph(model, …)`),
+  called as `model.chat.completions.create(...)`. Task 016 §3's pseudo-code shows `model.chat_completions(…)`,
+  i.e. a wrapper class that no task in the plan creates; using the SDK object directly keeps one less
+  object and stays on the "no LangChain model" rule. Two `cast`s at that boundary translate the state's
+  plain message dicts into the SDK's TypedDicts (the bytes sent are the same).
+* `pending_review` cannot be written before the pause: `interrupt()` suspends the node, so the state
+  update that would carry the payload never runs. The field stays in `BotState` per the documented
+  contract and is cleared on every resume branch; task 017 reads the live payload from
+  `aget_state(config).tasks[*].interrupts`, not from state (already the case in its own guide).
+* The diff compares the **section body**, not `read_note`'s framed output: `unwrap_vault_note()` strips
+  the `<vault_note …>` frame (including the newline after the open tag) and un-escapes
+  `<\/vault_note>`/`<\vault_note`, then `section_body()` drops the heading line, so an `update_section`
+  hunk does not pretend to delete the heading it keeps. A note without the frame is used as-is.
+* The preview failure path is exercised through the **bridge's real contract**: a tool error arrives as
+  `"ERROR: …"` *text*, not an exception, so `_unframed_or_raise()` turns it into a `RuntimeError` and
+  the review node catches every `Exception` around the preview only. `interrupt()` is deliberately
+  outside that `try` — a caught `GraphInterrupt` would silently skip the gate.
+* The node re-runs from the top on resume, so a review performs `read_note` twice (once before the
+  pause, once on re-entry). The guide calls this out as expected; the tests pin the exact counts.
+* `tools_node` executes every tool call of the approved message, but **only the first destructive call
+  of a turn is previewed** (documented `ponytail:` ceiling in `_destructive_call`): at
+  `temperature=0.0` llama.cpp emits one mutation per turn; the upgrade path is one review per call.
+* Robustness added at the node boundaries, none of which weakens the gate: unparseable or non-object
+  tool arguments become a `tool` message `ERROR: malformed arguments, provide valid JSON` (the call is
+  never forwarded), and `McpBridgeError` becomes `ERROR: <safe text>` instead of crashing a turn that
+  already holds a checkpoint.
+* `agent_node` self-seeds `trace_id` when the entry state has none and persists it, so one turn is one
+  id in `llm_traces` even if the entrypoint forgets to set it; `step` is the per-turn counter returned
+  into the state. An empty `choices` list appends the fixed `APOLOGY` and routes to `END`.
+* `SYSTEM_PROMPT` and the tool list are module-level/memoised: tests 13/14 compare the JSON of every
+  request's `messages[0]` and `tools`, which is the KV-cache contract (`NFR-01`).
+* `src/notekeeper_bot/pyproject.toml` lists the new subpackage (`notekeeper_bot.graph`); without it a
+  built wheel or the task-019 image would silently miss the workflow while the editable checkout works.
+* The restart test uses `AsyncPostgresSaver(pool)` over the documented pool kwargs (`autocommit`,
+  `prepare_threshold=0`, `dict_row`), closes the pool to simulate a restart, reopens it, checks the
+  pending interrupt is still served by `aget_state`, resumes with `approve`, and deletes the unique
+  thread's rows from `checkpoints`, `checkpoint_blobs` and `checkpoint_writes`.
+
+**Mutation checks (each expected failure observed with `-k`; sources restored and `cmp`-verified):**
+| Mutation | Caught by |
+| :--- | :--- |
+| destructive calls routed straight to `tools` | `test_update_section_interrupts_before_execution` |
+| `cancel` behaves like `approve` | `test_cancel_resume_never_calls_destructive_tool` |
+| preview failure propagates (gate skipped) | `test_preview_failure_still_interrupts` |
+| payload key `review_id` renamed | `test_interrupt_payload_contract_keys` |
+| `max_tokens` no longer taken from settings | `test_max_tokens_is_1024` |
+| `step` never advances | `test_every_llm_step_reported_to_tracer` |
+| section body keeps the heading line | `test_interrupt_diff_contains_minus_and_plus_lines` |
+| malformed arguments forwarded anyway | `test_malformed_tool_arguments_do_not_crash` |
+| `delete_note` loses its gate | `test_review_gate_covers_both_destructive_tools` |
+| tool names dropped from the trace | `test_every_llm_step_reported_to_tracer` |
+| rejection `tool` message dropped on revise | `test_revise_resume_injects_rejection_…` |
+| revise routed to `tools` instead of `agent` | **equivalent mutant** — the injected rejection message carries no `tool_calls`, so `tools_node` executes nothing and `tools → agent` recalls the model anyway |
+
+**Environment deviation:** no `docker compose` plugin in this sandbox (as in 006/014/015), so the
+database was a `pgvector/pgvector:pg17` container started with `docker run --network container:<self>`;
+removed after verification.

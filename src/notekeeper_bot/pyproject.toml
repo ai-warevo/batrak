@@ -20,7 +20,7 @@ dependencies = [
 ]
 
 [tool.setuptools]
-packages = ["notekeeper_bot"]
+packages = ["notekeeper_bot", "notekeeper_bot.graph"]
 
 [tool.setuptools.package-dir]
 notekeeper_bot = "."
