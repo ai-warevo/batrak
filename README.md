@@ -42,6 +42,23 @@ The `AGENTS.md §4` gate is defined once in the [Makefile](Makefile) and enforce
 * `make smoke && make smoke-down` — what `smoke-compose` runs: build both images, start `postgres` + `notekeeper-mcp` on an empty vault, wait for `GET /health` = 200 on `:4242`, then list the six registered MCP tools.
 * Evals (`uv run pytest -m eval`) stay local: they need live llama.cpp on `:6969`/`:6970`.
 
+## Run locally
+
+```bash
+cp .env.example .env   # once: bot token, allowed user ids, and where the vault is
+make run               # docker compose up -d --build: postgres, notekeeper-mcp, notekeeper-bot
+make down              # docker compose down; the database volume is kept (make smoke-down deletes it)
+```
+
+* **Vault:** `VAULT_ROOT` in `.env`. `uv run python -m notekeeper_mcp` reads that path as is; `make run` bind-mounts the same host path into the MCP container as `/vault` (`VAULT_HOST_PATH` overrides the host path for compose alone). The directory must exist before `make run` and be writable by uid 10001: Docker creates a missing one empty and root-owned, and the MCP then indexes nothing and fails on `git init`. The path is resolved by the Docker daemon, not by your shell: when `docker compose` runs inside a container or against a remote context, set `VAULT_HOST_PATH` to the vault's path in the daemon's own filesystem.
+* **LLM and embeddings** come from an OpenAI-compatible server, started before `make run`: for compose at `host.docker.internal:6969` and `:6970` (set in `docker-compose.yml`), for `uv run` at the `AI_LLM_URL` / `AI_EMBED_URL` of `.env`. Without embeddings the MCP stays healthy but indexes nothing.
+* **Proof that the vault being served is yours** (a wrong or empty mount path is still `healthy`):
+
+```bash
+docker compose logs notekeeper-mcp | grep reconciled
+docker compose exec -T notekeeper-mcp sh -c 'find /vault -name "*.md" | wc -l'   # must equal your vault's note count
+```
+
 ## Deployment & release
 
 **This repository's `docker-compose.yml` (with its `prometheus` / `grafana` profile) is the local development environment.** Production is the `vpsqa` stack, which pulls the released images and owns its own Postgres, Prometheus and network:
@@ -52,7 +69,7 @@ The `AGENTS.md §4` gate is defined once in the [Makefile](Makefile) and enforce
 | Database | compose `postgres` service | the stack's single Postgres: database `notekeeper_db`, role `notekeeper_user`, `CREATE EXTENSION vector` |
 | Bot HTTP | `127.0.0.1:8080` (`/health` + `/metrics`) | `notekeeper-bot:8080`, nothing published |
 | MCP HTTP | `4242` | `notekeeper-mcp:4242`, nothing published |
-| Vault | `VAULT_HOST_PATH` (default `./vault`) | `/opt/vpsqa/vault`, RW bind owned by uid 10001 |
+| Vault | the `VAULT_ROOT` path from `.env` (default `./vault`) | `/opt/vpsqa/vault`, RW bind owned by uid 10001 |
 | Git remote | optional | private repository over SSH: read/write deploy key mounted read-only, `GIT_SSH_COMMAND='ssh -i <key> -o StrictHostKeyChecking=accept-new'` |
 | LLM / embeddings | local llama.cpp, no keys | external OpenAI-compatible API (`AI_LLM_URL`, `AI_EMBED_URL`) with `AI_API_KEY` / `AI_EMBED_API_KEY` |
 
@@ -67,6 +84,7 @@ Settings come from the environment (`.env` for compose). The ones production mus
 | `AI_EMBED_URL`, `AI_EMBED_MODEL`, `AI_EMBED_API_KEY` | mcp | embeddings endpoint; empty key sends no header. The model must produce 768-dimensional vectors |
 | `DB_DSN` | both | the stack's Postgres over its internal hostname |
 | `VAULT_GIT_SYNC_INTERVAL_SEC` | mcp | `pull --rebase` + `push` cadence (default `300`) |
+| `VAULT_ROOT`, `GIT_SSH_COMMAND` | mcp | `/vault` (the container path of the bind mount) and the SSH command that names the deploy key |
 
 **Releasing**
 

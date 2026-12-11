@@ -116,7 +116,9 @@ def test_mcp_depends_on_healthy_postgres() -> None:
 
 def test_vault_mounted_only_in_mcp_service() -> None:
     services = _services()
-    assert "${VAULT_HOST_PATH:-./vault}:/vault" in services["notekeeper-mcp"]
+    # Compose mounts the path `.env` names in `VAULT_ROOT`, the same setting `uv run`
+    # reads: one setting names the vault. `VAULT_HOST_PATH` overrides it for compose (CI).
+    assert "${VAULT_HOST_PATH:-${VAULT_ROOT:-./vault}}:/vault" in services["notekeeper-mcp"]
     assert "/vault" not in services["notekeeper-bot"]
 
 

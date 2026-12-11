@@ -23,7 +23,11 @@ smoke:  # what the CI smoke job runs
 	docker compose up -d postgres notekeeper-mcp
 smoke-down:
 	docker compose down -v
+run:  # the local stack from the working tree: build both images, then start every service
+	docker compose up -d --build
+down:  # stop it and keep the database volume (`smoke-down` deletes the volume)
+	docker compose down
 ci-fast: lint test
 ci-deep: lint test-live
 
-.PHONY: lint lint-py type imports loc test test-live smoke smoke-down ci-fast ci-deep
+.PHONY: lint lint-py type imports loc test test-live smoke smoke-down run down ci-fast ci-deep
