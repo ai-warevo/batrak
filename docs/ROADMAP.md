@@ -7,10 +7,11 @@ Execute phases sequentially. Do not start the next phase until all checks in `AG
   * `pyproject.toml` (`uv` workspace with `notekeeper_core`, `notekeeper_mcp`, `notekeeper_bot`), `ruff`, `mypy`, `pytest`, and `.importlinter` contract enforcing strict package isolation.
   * `notekeeper_core`:
     * Path-jail validator (`resolve_vault_path`).
-    * Markdown AST chunker (splits by `H1`–`H3`, tracks heading breadcrumbs, extracts YAML `tags`, inline `#tags`, and `[[wikilinks]]`, ignores `#` inside fenced code blocks).
+    * Markdown AST chunker (splits by `H1`–`H3`, tracks heading breadcrumbs, extracts YAML `tags`, inline `#tags`, relative Markdown links and optional `[[wikilinks]]` behind `VAULT_WIKILINKS`, ignores `#` inside fenced code blocks).
     * Deterministic section reader/patcher (`extract_section`, `append_to_section`, `replace_section`) and unified diff formatter (`build_unified_diff`).
     * Hypothesis property suite (`tests/core/test_005b_property_based.py`): totality and round-trip invariants for the path jail, chunker, section patcher and diff formatter. `hypothesis` is a dev-group dependency only — `notekeeper_core` keeps importing pydantic + stdlib.
-* **Acceptance Criteria:** 100% unit test coverage on Markdown chunking, code-block edge cases, section patching, unified diff generation, and path-traversal attempts (`../`); plus property tests proving every pure parser/validator above never raises on arbitrary input, never resolves outside the vault, and never loses bytes on a patch → extract round trip.
+    * Sanitized fictional `examples/vault/` (relative Markdown links, wikilinks off) as the format contract for the core tests and the Evals.
+* **Acceptance Criteria:** 100% unit test coverage on Markdown chunking, code-block edge cases, section patching, unified diff generation, and path-traversal attempts (`../`); plus property tests proving every pure parser/validator above never raises on arbitrary input, never resolves outside the vault, and never loses bytes on a patch → extract round trip. Link extraction normalizes `../` and `%20` into vault-relative `.md` paths, wikilinks sit behind a flag, and the `examples/vault/` contract test passes.
 
 ## Phase 2: Storage, Embeddings, Live Indexer & Git Sync (`notekeeper_mcp` Core)
 * **Deliverables:**

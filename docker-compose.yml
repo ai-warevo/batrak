@@ -30,6 +30,7 @@ services:
       MCP_HOST: 0.0.0.0
       MCP_PORT: "4242"
       VAULT_GIT_SYNC_INTERVAL_SEC: "300"
+      VAULT_WIKILINKS: "false"
       # Keep the container's git config in /tmp: the bind-mounted vault is owned by the
       # host uid, so mark /vault trusted (`command` below) instead of letting git fail
       # every call with "detected dubious ownership".

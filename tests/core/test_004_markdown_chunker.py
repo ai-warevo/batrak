@@ -198,3 +198,65 @@ def test_indented_hash_is_not_a_heading() -> None:
     assert len(chunks) == 1
     assert chunks[0].heading_path == "note"
     assert "    # not heading" in chunks[0].content
+
+
+# --- Relative Markdown links and the `wikilinks` flag (task 022) ---
+
+
+def test_relative_link_stored_as_vault_path() -> None:
+    chunks = chunk_markdown("Areas/it/README.md", "[MCP](../mcp.md)\n")
+
+    assert chunks[0].outgoing_links == ["Areas/mcp.md"]
+
+
+def test_relative_link_same_folder_is_prefixed() -> None:
+    chunks = chunk_markdown("Projects/README.md", "[x](status.md)\n")
+
+    assert chunks[0].outgoing_links == ["Projects/status.md"]
+
+
+def test_percent_encoded_space_target_is_decoded() -> None:
+    chunks = chunk_markdown("Areas/README.md", "[Home Office](Home%20Office.md)\n")
+
+    assert chunks[0].outgoing_links == ["Areas/Home Office.md"]
+
+
+def test_image_and_non_md_targets_are_ignored() -> None:
+    text = "![alt](a.png) [csv](a.csv) [ext](https://x.md) [mail](mailto:a@b.md)\n"
+
+    assert chunk_markdown("note.md", text)[0].outgoing_links == []
+
+
+def test_anchor_only_link_is_ignored() -> None:
+    chunks = chunk_markdown("note.md", "[top](#heading)\n")
+
+    assert chunks[0].outgoing_links == []
+    assert chunks[0].tags == []  # the fragment is not a `#heading` tag either
+
+
+def test_link_escaping_the_vault_is_dropped() -> None:
+    assert chunk_markdown("note.md", "[out](../../../../etc/passwd.md)\n")[0].outgoing_links == []
+
+
+def test_wikilink_ignored_when_flag_disabled() -> None:
+    assert chunk_markdown("note.md", "[[Note]]", wikilinks=False)[0].outgoing_links == []
+
+
+def test_markdown_link_extracted_in_both_modes() -> None:
+    text = "[Label](b.md)\n"
+
+    assert chunk_markdown("note.md", text, wikilinks=True)[0].outgoing_links == ["b.md"]
+    assert chunk_markdown("note.md", text, wikilinks=False)[0].outgoing_links == ["b.md"]
+
+
+def test_link_inside_fence_is_ignored() -> None:
+    chunks = chunk_markdown("note.md", "## A\n```\n[a](b.md)\n[[c]]\n```\nbody\n")
+
+    assert chunks[0].outgoing_links == []
+
+
+def test_link_and_tag_do_not_cross_contaminate() -> None:
+    chunks = chunk_markdown("note.md", "[Tagged](a.md) #mcp\n")
+
+    assert chunks[0].outgoing_links == ["a.md"]
+    assert chunks[0].tags == ["mcp"]

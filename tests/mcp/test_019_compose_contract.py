@@ -127,8 +127,16 @@ def test_git_installed_in_mcp_image() -> None:
 
 def test_dockerignore_excludes_tmp_and_tests() -> None:
     ignored = set(_text(IGNORE_FILE).splitlines())
-    assert {".git", ".venv", ".env", "tests", "todo", "tmp", "vault"} <= ignored
+    assert {".git", ".venv", ".env", "tests", "todo", "examples", "tmp", "vault"} <= ignored
     assert "migrations" not in ignored  # server.py reads /app/migrations on startup
+
+
+def test_wikilink_flag_is_mcp_only() -> None:
+    # The MCP side owns link parsing; the bot forwards text and never parses it.
+    services = _services()
+    assert 'VAULT_WIKILINKS: "false"' in services["notekeeper-mcp"]
+    assert "VAULT_WIKILINKS" not in services["notekeeper-bot"]
+    assert "VAULT_WIKILINKS=false" in _text(ENV_EXAMPLE)
 
 
 def test_mcp_image_copies_migrations() -> None:

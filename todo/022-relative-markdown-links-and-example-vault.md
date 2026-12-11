@@ -373,3 +373,51 @@ uv run pytest -m eval -v        # needs :6969 + :6970 + Postgres
 * **Out of scope:** extension-less links, setext headings, backtick-escaped links, note-name resolution
   for wikilinks, `.obsidian` plugin config beyond the four files, and any `dataviewjs` support. The
   fixture ships no `Scripts/` for exactly that reason.
+
+## Result
+
+**Status:** complete — relative Markdown links are the default link format (`VAULT_WIKILINKS`,
+default `false`, toggles wikilinks only), every link is stored as a jail-safe vault-relative
+`.md` path, and `examples/vault/` is the sanitized fixture wired into the core tests and the Evals.
+
+### Gate
+
+```text
+uv run ruff check .                 -> All checks passed!
+uv run ruff format --check .        -> 93 files already formatted
+uv run mypy src tests               -> Success: no issues found in 66 source files
+uv run lint-imports                 -> Contracts: 2 kept, 0 broken
+uv run pytest -m "not eval"         -> 371 passed, 66 skipped, 20 deselected   (no DB)
+uv run pytest -m "not eval"         -> 437 passed, 20 deselected               (live pgvector:pg17)
+uv run pytest -m eval               -> 20 skipped (no llama.cpp here; 20 collected)
+```
+
+File sizes: `markdown_ast.py` 278, `server.py` 283, `watcher.py` 277, `formatting.py` 87,
+`test_examples_vault_contract.py` 84. Fixture: 25 files, zero `[[`, `ZEBRA-7421` exactly once,
+every note chunks with tags, every link resolves, both eval seeds byte-identical on disk.
+
+### Decisions / deviations from the guide
+
+1. **The fixture contains no `[[Fake Wikilink]]`.** The authoring rules and the Risks section ask
+   for one inside a code fence, but Success criterion 4, `test_fixture_has_no_wikilinks` and the
+   DoD grep all require zero `[[` in `*.md`; those are the machine-checked contract, so they win.
+   The fenced block still carries `# not a heading` and `[fake](Nowhere.md)`; a fenced wikilink is
+   covered by `test_004::test_link_inside_fence_is_ignored` and `test_wikilink_inside_fence_is_ignored`.
+2. `render_links` lives in `formatting.py` (with `frame_vault_note`, its home since task 013)
+   rather than in `server.py`, which stays at 283 lines; `server.py` imports it.
+3. Rooted or climbing wikilink targets (`[[../x]]`, `[[/x]]`) are dropped too (`_jail_safe`), so the
+   "never starts with `/` or `../`" invariant holds in both modes, as the 005b row demands.
+4. A link's label and target are opaque to the tag scanner: `[top](#heading)` yields neither a link
+   nor a `#heading` tag (one `_MDLINK_RE.sub` before `_TAG_RE`).
+5. `[a](<b c.md>)` — an angle-bracketed target with a space — is not resolved: the guide's regex
+   captures `b`. Obsidian emits `%20`, which is supported. Left as specified.
+6. `AppContext.wikilinks` defaults to `False`; the two fake-settings lifespans (`test_012`, bot
+   `test_018`) gained the field, and `test_lifespan_orders_startup_and_teardown` asserts the setting
+   reaches both the indexer and the context.
+7. One extra contract test, `test_seed_token_appears_exactly_once`: the groundedness eval needs a
+   single carrier of `ZEBRA-7421`, now that the seeds live on disk.
+
+### Not run here
+
+`docker compose config --quiet` (no compose plugin in this sandbox; the compose contract tests
+parse the file textually) and the live evals (`:6969`/`:6970` absent — 20 skipped, never "passed").

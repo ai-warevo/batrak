@@ -121,7 +121,7 @@ No other task touches more than 3 *source* modules, and no task mixes two unrela
 
 | Task | File | Status | Dependencies | Summary |
 | :-- | :-- | :-- | :-- | :-- |
-| 022 | [022-relative-markdown-links-and-example-vault.md](022-relative-markdown-links-and-example-vault.md) | [ ] | 004, 006, 009, 012, 020 | Relative Markdown links `[Label](path.md)` as the default link format, `[[wikilinks]]` behind `VAULT_WIKILINKS` (default off); sanitized fictional `examples/vault/` wired into core tests and Evals. |
+| 022 | [022-relative-markdown-links-and-example-vault.md](022-relative-markdown-links-and-example-vault.md) | [x] | 004, 006, 009, 012, 020 | Relative Markdown links `[Label](path.md)` as the default link format, `[[wikilinks]]` behind `VAULT_WIKILINKS` (default off); sanitized fictional `examples/vault/` wired into core tests and Evals. |
 
 Run it **last**: it rewrites a contract (FR-A2) that `004`/`007`/`012` already implemented and
 re-points the `020` seeds at `examples/vault/`, so it must land after them to avoid two migrations.

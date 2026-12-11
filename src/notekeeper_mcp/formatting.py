@@ -8,7 +8,9 @@ reads the HTTP request, and depending on `server.AppContext` here would be circu
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError as MCPToolError
@@ -21,6 +23,18 @@ from notekeeper_mcp.observability import bind_trace_id, timed_tool
 NOTE_LIMIT = 12_000
 _CLOSE_TAG = "</vault_note>"
 _OPEN_TAG = "<vault_note"
+
+
+def render_links(links: list[str], *, wikilinks: bool) -> str:
+    """Body of the `Links:` line for one search hit.
+
+    `outgoing_links` holds vault-relative paths by default and bare note names when
+    the vault opted into wikilinks (`VAULT_WIKILINKS`, task 022). `quote` keeps a path
+    with spaces a valid CommonMark target and round-trips through the chunker's resolver.
+    """
+    if wikilinks:
+        return " ".join(f"[[{link}]]" for link in links)
+    return " ".join(f"[{Path(link).stem}]({quote(link)})" for link in links)
 
 
 def client_id(ctx: Context[Any, Any]) -> str:

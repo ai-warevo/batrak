@@ -13,7 +13,7 @@ Design and build an autonomous, Python-based AI knowledge manager split into two
 2. **A thin Telegram client (`notekeeper_bot`)** built on Bot API and `LangGraph` for fast mobile management with Human-in-the-Loop diff reviews, while allowing the exact same MCP server to plug into external agents (including the `smlq_sfw` userbot and local coding IDEs).
 
 ### **A — Action**
-* **Hybrid Search Index (Single Source of Truth + `pgvector`):** Plain `.md` files remain the canonical storage on disk (preserving YAML frontmatter, tags, and `[[wikilinks]]`). A background file watcher (`watchdog`) tracks changes by content hash, splits notes by headings (`H1`–`H3`), embeds chunks via a local embedding server (`nomic-embed-text-v1.5`), and syncs them into PostgreSQL (`pgvector` + full-text `tsvector`).
+* **Hybrid Search Index (Single Source of Truth + `pgvector`):** Plain `.md` files remain the canonical storage on disk (preserving YAML frontmatter, hierarchical `/`-tags and relative Markdown links; `[[wikilinks]]` only when `VAULT_WIKILINKS=true`). A background file watcher (`watchdog`) tracks changes by content hash, splits notes by headings (`H1`–`H3`), embeds chunks via a local embedding server (`nomic-embed-text-v1.5`), and syncs them into PostgreSQL (`pgvector` + full-text `tsvector`).
 * **Safe Mutations & Git Synchronization:** Typed MCP tools (`search_vault`, `read_note`, `create_note`, `append_to_note`, `update_section`, `delete_note`) enforce strict vault-root path confinement, per-file write locks, soft deletion into `.trash/`, immediate local Git commits tagged with the calling client's identity, and a serialized background Git remote sync worker.
 * **Two-Component Architecture (FastMCP + LangGraph Telegram Bot):**
   * The server runs over MCP (Streamable HTTP / SSE) using flat, grammar-safe JSON Schemas compatible with `llama.cpp`.
@@ -31,3 +31,4 @@ Design and build an autonomous, Python-based AI knowledge manager split into two
 * [docs/MCP_CONTRACT.md](docs/MCP_CONTRACT.md) — Flat JSON Schemas and edge-case rules for all MCP tools.
 * [docs/ROADMAP.md](docs/ROADMAP.md) — Phased implementation plan with acceptance criteria.
 * [docs/TEST_SCENARIOS.md](docs/TEST_SCENARIOS.md) — End-to-end user journeys (UC-01…UC-05) mapped to concrete acceptance and live eval tests.
+* [examples/vault/](examples/vault/) — Sanitized fictional PARA vault (relative Markdown links, wikilinks off): the format contract for the indexer, the core tests and the Evals.

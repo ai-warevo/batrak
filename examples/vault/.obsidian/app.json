@@ -1,0 +1,10 @@
+{
+  "useMarkdownLinks": true,
+  "newLinkFormat": "relative",
+  "attachmentFolderPath": "./__attachments",
+  "newFileFolderPath": "00_New_Notes",
+  "alwaysUpdateLinks": true,
+  "showLineNumber": true,
+  "livePreview": false,
+  "promptDelete": false
+}

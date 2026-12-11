@@ -3,6 +3,7 @@
 ## Goal & Phase Reference
 **Phase 1** (`docs/ROADMAP.md` — *Phase 1*, `notekeeper_core` bullet 2) implementing **FR-A2** from `docs/ARCHITECTURE.md`.
 Single outcome: `chunk_markdown(file_path, text) -> list[NoteChunk]` that splits by `H1`–`H3`, builds `Title > H2 > H3` breadcrumbs, extracts YAML + inline `#tags` and `[[wikilinks]]`, and ignores `#` inside fenced code blocks.
+*Task 022 amendment:* Markdown links `[Label](target)` are now always extracted and stored as jail-safe vault-relative `.md` paths; `[[wikilinks]]` apply only with `chunk_markdown(..., wikilinks=True)` (the core default — the deployment default is `VAULT_WIKILINKS=false`).
 
 ## Dependencies
 `002-core-models-and-errors.md` (for `NoteChunk`, `compute_content_hash`)
@@ -52,6 +53,7 @@ _MAX_SPLIT_LEVEL = 3
 7. **Chunk body.** Each chunk's `content` includes the section's own heading line plus its body lines. This guarantees a chunk is never empty, so the embedding call always has non-empty input.
 8. **Tags per chunk.** `file frontmatter tags ∪ inline _TAG_RE matches from that chunk's body`, with fence content excluded (step 4) and `_CODE_SPAN_RE` matches removed before tag/link scanning. Dedupe preserving order.
 9. **Links per chunk.** `_WIKILINK_RE` capture groups, stored **bare** (no `[[ ]]`, no `#heading`, no `|alias`) — e.g. `[[Project X>Status]]` stores `"Project X"`. The server re-renders them as `[[...]]` later (task 012).
+   *Task 022:* `_MDLINK_RE` captures `[Label](target)`; `_resolve_md_link` unquotes `%20`, strips `#fragment`/`?query`, drops schemes (a `:` in the first segment), non-`.md` targets, rooted or `../`-climbing results, and resolves the rest against the containing note's folder (`[MCP](../mcp.md)` in `Areas/it/README.md` → `"Areas/mcp.md"`). A link's label and target are opaque to the tag scanner (`[top](#heading)` is no `#heading` tag). Both syntaxes are dropped when rooted or climbing (`_jail_safe`).
 10. **Finish.** Assign `chunk_index` `0..N-1` in document order; build `NoteChunk(file_path=..., heading_path=..., chunk_index=..., content=..., tags=..., outgoing_links=...)` (the hash is backfilled by `NoteChunk`).
 11. A file whose body is entirely blank yields `[]` — nothing to index.
 
@@ -95,6 +97,7 @@ _MAX_SPLIT_LEVEL = 3
 23. `test_blank_document_returns_no_chunks` — `""` and `"   \n\n"`.
 24. `test_unicode_headings_and_tags_preserved` — `## Статус`, `#проект`.
 25. `test_indented_hash_is_not_a_heading` — four-space-indented `# x`.
+26. *Task 022* — `test_relative_link_stored_as_vault_path`, `test_relative_link_same_folder_is_prefixed`, `test_percent_encoded_space_target_is_decoded`, `test_image_and_non_md_targets_are_ignored`, `test_anchor_only_link_is_ignored`, `test_link_escaping_the_vault_is_dropped`, `test_wikilink_ignored_when_flag_disabled`, `test_markdown_link_extracted_in_both_modes`, `test_link_inside_fence_is_ignored`, `test_link_and_tag_do_not_cross_contaminate`.
 
 ## Definition of Done (Verification Commands)
 ```bash

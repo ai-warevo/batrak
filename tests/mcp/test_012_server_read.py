@@ -20,6 +20,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult, TextContent
 
 from mcp import Client
+from notekeeper_core.markdown_ast import chunk_markdown
 from notekeeper_core.models import SearchHit
 from notekeeper_mcp import server as server_module
 from notekeeper_mcp.formatting import NOTE_LIMIT, client_id, frame_vault_note
@@ -35,7 +36,7 @@ HIT = SearchHit(
     heading_path="Tasks",
     score=0.9,
     snippet="# Tasks\n- one",
-    outgoing_links=["Other"],
+    outgoing_links=["Areas/Other.md"],
 )
 
 
@@ -85,7 +86,7 @@ def _embedder(seen: list[list[str]]) -> EmbeddingClient:
     )
 
 
-def _build(tmp_path: Path) -> _Harness:
+def _build(tmp_path: Path, *, wikilinks: bool = False) -> _Harness:
     (tmp_path / "Note.md").write_text(NOTE, encoding="utf-8")
     mutator = _RecordingMutator(tmp_path)
     seen: list[list[str]] = []
@@ -96,6 +97,7 @@ def _build(tmp_path: Path) -> _Harness:
         indexer=cast(VaultIndexer, None),
         git=cast(GitSync, None),
         mutator=cast(VaultMutator, mutator),
+        wikilinks=wikilinks,
     )
 
     @asynccontextmanager
@@ -150,6 +152,36 @@ async def test_search_vault_returns_vault_note_frame(
     assert text.startswith('<vault_note path="Note.md" heading="Tasks">')
     assert text.endswith("</vault_note>")
     assert "# Tasks\n- one" in text
+    assert "Links: [Other](Areas/Other.md)" in text
+
+
+async def test_search_vault_renders_relative_markdown_links(
+    harness: _Harness, search: _SearchRecorder
+) -> None:
+    search.hits = [
+        HIT.model_copy(update={"outgoing_links": ["Areas/Other.md", "Areas/Home Office.md"]})
+    ]
+    async with _client(harness) as client:
+        text = _text(await client.call_tool("search_vault", {"query": "one"}))
+
+    # A spaced path is percent-encoded and the line stays inside the quarantine.
+    assert "Links: [Other](Areas/Other.md) [Home Office](Areas/Home%20Office.md)" in text
+    assert text.index("Links:") < text.rindex("</vault_note>")
+    # Round-trip: the model can feed the rendered targets straight back into `read_note`.
+    line = next(part for part in text.splitlines() if part.startswith("Links: "))
+    assert chunk_markdown("Note.md", line)[0].outgoing_links == [
+        "Areas/Other.md",
+        "Areas/Home Office.md",
+    ]
+
+
+async def test_search_vault_renders_wikilinks_when_enabled(
+    tmp_path: Path, search: _SearchRecorder
+) -> None:
+    search.hits = [HIT.model_copy(update={"outgoing_links": ["Other"]})]
+    async with _client(_build(tmp_path, wikilinks=True)) as client:
+        text = _text(await client.call_tool("search_vault", {"query": "one"}))
+
     assert "Links: [[Other]]" in text
 
 
@@ -320,6 +352,7 @@ async def test_lifespan_orders_startup_and_teardown(
         ai_embed_url="http://embed.test",
         embed_timeout_sec=1.0,
         vault_git_sync_interval_sec=60,
+        vault_wikilinks=False,
     )
 
     async def _close_pool() -> None:
@@ -335,9 +368,14 @@ async def test_lifespan_orders_startup_and_teardown(
         events.append("pool")
         return SimpleNamespace(close=_close_pool)
 
+    indexer_flags: list[
+        bool
+    ] = []  # proves `settings.vault_wikilinks` reaches the chunker call site
+
     class _Indexer:
-        def __init__(self, *args: Any) -> None:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
             events.append("indexer")
+            indexer_flags.append(kwargs["wikilinks"])
 
         async def reconcile_startup(self) -> str:
             events.append("reconcile")
@@ -378,6 +416,8 @@ async def test_lifespan_orders_startup_and_teardown(
     async with server_module._lifespan(cast(MCPServer[AppContext], None)) as app:
         await asyncio.sleep(0)  # let the git worker reach its first await
         assert app.root == tmp_path
+        assert app.wikilinks is settings.vault_wikilinks
+        assert indexer_flags == [settings.vault_wikilinks]
         assert events == [
             "migrations",
             "pool",

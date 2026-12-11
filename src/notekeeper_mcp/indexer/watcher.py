@@ -82,10 +82,18 @@ class ScanReport:
 class VaultIndexer:
     """Chunk, embed and upsert one vault file at a time (`docs/DATABASE.md` §3)."""
 
-    def __init__(self, pool: asyncpg.Pool, embedder: EmbeddingClient, vault_root: Path) -> None:
+    def __init__(
+        self,
+        pool: asyncpg.Pool,
+        embedder: EmbeddingClient,
+        vault_root: Path,
+        *,
+        wikilinks: bool = False,
+    ) -> None:
         self._pool = pool
         self._embedder = embedder
         self._vault_root = vault_root
+        self._wikilinks = wikilinks
 
     async def reindex_file(self, abs_path: Path, *, trigger: str = "watch") -> bool:
         """Run Flow A steps 1-4 for one file. Returns `False` when it is unchanged."""
@@ -112,7 +120,7 @@ class VaultIndexer:
 
         # `errors="replace"`: one corrupt byte must not abort a whole startup scan.
         text = data.decode("utf-8", errors="replace")
-        chunks = chunk_markdown(rel, text)
+        chunks = chunk_markdown(rel, text, wikilinks=self._wikilinks)
         to_embed = await select_chunks_to_embed(self._pool, rel, chunks)
         try:
             vectors = await self._embedder.embed_documents([chunk.content for chunk in to_embed])

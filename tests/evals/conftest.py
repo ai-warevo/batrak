@@ -44,32 +44,15 @@ LLM_URL = os.getenv("NK_EVAL_LLM_URL", "http://127.0.0.1:6969/v1")
 EMBED_URL = os.getenv("NK_EVAL_EMBED_URL", "http://127.0.0.1:6970/v1/embeddings")
 LLM_MODEL = os.getenv("NK_EVAL_LLM_MODEL", "gemma-3-12b-it")
 
+EXAMPLES_VAULT = Path(__file__).resolve().parents[2] / "examples" / "vault"
+# The two seeds are the shipped fixture, byte for byte (task 022): `Demo.md` is the
+# note every mutation eval edits, the daily note is the only carrier of `TOKEN`.
 DEMO_REL = "Projects/Demo.md"
-DEMO_TEXT = """---
-title: Demo
-tags: [demo]
----
-
-# Demo
-
-## Status
-
-In progress.
-
-## Notes
-
-Keep the weekly sync on Fridays.
-"""
-DAILY_REL = "Daily/2026-12-11.md"
+DAILY_REL = "Daily/2026/2026-12-11.md"
 TOKEN = "ZEBRA-7421"
-DAILY_TEXT = f"""# Daily 2026-12-11
-
-The deploy token for the staging cluster is {TOKEN}.
-
-## Log
-
-Nothing else today.
-"""
+DEMO_TEXT = (EXAMPLES_VAULT / DEMO_REL).read_text(encoding="utf-8")
+DAILY_TEXT = (EXAMPLES_VAULT / DAILY_REL).read_text(encoding="utf-8")
+# 20 KB of filler is generated, not committed: it does not belong in a fixture.
 LONG_REL = "Projects/Long.md"
 LONG_TEXT = "# Long\n\n" + "x" * 20_000 + "\n"
 
@@ -164,6 +147,9 @@ def eval_server(seed_vault: Path, tmp_path: Path) -> Iterator[Server]:
         "AI_EMBED_URL": EMBED_URL,
         # No remote is configured, so the publisher would only log "skipped" every cycle.
         "VAULT_GIT_SYNC_INTERVAL_SEC": "3600",
+        # Pin the link format: the child inherits this repo's `.env`, and an unset var
+        # would let a developer's local `true` silently change what the model sees.
+        "VAULT_WIKILINKS": "false",
     }
     log_path = tmp_path / "mcp.log"
     # A pipe nobody drains would fill up and freeze the server; the file feeds the

@@ -47,6 +47,7 @@ class AppContext:
     indexer: VaultIndexer
     git: GitSync
     mutator: VaultMutator
+    wikilinks: bool = False     # VAULT_WIKILINKS (task 022): render links as [[Target]] instead of [Label](path.md)
 
 
 @asynccontextmanager
@@ -144,7 +145,7 @@ async def search_vault(ctx: Context, query: str, tag: str = "", folder: str = ""
 1. `query.strip()` empty → raise `ToolError("Query must not be empty.", code=ToolErrorCode.EMPTY_CONTENT)`.
 2. `vec = await ctx.request_context.lifespan_context.embedder.embed_query(query)`.
 3. `hits = await hybrid_search(pool, vec, query, tag=tag.strip().lstrip("#"), folder=folder.strip(), limit=limit)`.
-4. Return `"\n\n".join(frame_vault_note(h.file_path, h.snippet, h.heading_path) for h in hits)` plus a trailing line listing the `outgoing_links` as `[[Target]]`, or `"No matching notes."` when empty.
+4. Return `"\n\n".join(frame_vault_note(h.file_path, h.snippet, h.heading_path) for h in hits)` plus a per-hit `Links:` line, or `"No matching notes."` when empty. *Task 022:* the line is format-aware (`formatting.render_links`) — `[Label](path.md)` from the stored vault-relative paths by default, `[[Target]]` when `AppContext.wikilinks` is true — and stays inside the frame.
 
 **Signature rules you must not violate (`AGENTS.md §2`):** every parameter is `str`/`int`/`bool`/`Literal`. **Never** `list[str]`, `dict`, nested `BaseModel`, or `X | None` — verified behaviour: `MCPServer` turns `heading: str | None = None` into `{"anyOf": [{"type":"string"},{"type":"null"}]}`, which `llama.cpp` grammar conversion rejects. Use `""` as the "not provided" sentinel. Also keep tool names matching `^[a-z0-9_]{1,45}$`.
 
@@ -222,7 +223,7 @@ ASGI smoke (host=0.0.0.0)                            routes ['/mcp'], Starlette
   lifespan instead of needing a database, a vault and a git repo. Import stays I/O-free.
 * **Wikilinks live *inside* the frame**, per hit, rather than on a trailing line after the last
   `</vault_note>`. The guide asks for both a trailing links line *and* that the response ends with
-  `</vault_note>` — contradictory. `[[wiki targets]]` are extracted from note text, so keeping them in
+  `</vault_note>` — contradictory. Link targets (`[[wiki targets]]` or `[Label](path.md)`) are extracted from note text, so keeping them in
   the same quarantine is the safe resolution; `MCP_CONTRACT.md` §1 still gets its outgoing links.
 * The `heading` attribute is normalised (`heading="# Tasks"` → `heading="Tasks"`), matching the section
   actually returned rather than echoing the caller's spelling.

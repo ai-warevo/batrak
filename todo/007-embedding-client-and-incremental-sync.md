@@ -172,7 +172,7 @@ Do **not** build a "reindex everything" orchestration here — that is task 009'
 15. `test_partial_upsert_preserves_unchanged_chunks` — seed 3 chunks, then upsert only chunk 1 as changed: chunk 0 and chunk 2 keep their original `embedding` and `content_hash`, and the row count stays 3. **This is the regression test for the `total_chunk_count` trap** — a naive implementation using `len(chunks)` here silently destroys chunks 2+.
 15. `test_upsert_is_atomic_on_bad_embedding` — force a bad dimension and assert **no** partial rows were written (`indexed_files` has no row for that path).
 16. `test_purge_missing_files_removes_deleted_note` — seed a row, then call `purge_missing_files` without it → row gone, cascades.
-17. `test_upsert_handles_unicode_and_tags` — Russian content, unicode tag and `[[wikilink]]` round-trip through the DB.
+17. `test_upsert_handles_unicode_and_tags` — Russian content, unicode tag and `[[wikilink]]` round-trip through the DB. *Task 022:* the same line also carries a relative Markdown link, and `outgoing_links` must come back as `["Другая заметка", "Areas/заметка.md"]` — wikilink bare, Markdown link resolved to a vault path.
 
 ## Definition of Done (Verification Commands)
 ```bash

@@ -147,6 +147,7 @@ async def test_lifespan_publishes_and_clears_runtime(
         ai_embed_url="http://127.0.0.1:6970/v1/embeddings",
         embed_timeout_sec=1.0,
         vault_git_sync_interval_sec=60,
+        vault_wikilinks=False,
     )
 
     async def _noop(*args: Any, **kwargs: Any) -> None:

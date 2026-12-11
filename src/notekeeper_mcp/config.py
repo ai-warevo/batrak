@@ -18,6 +18,8 @@ class Settings(BaseSettings):
 
     vault_root: Path = Field(default=Path("./vault"))
     vault_git_sync_interval_sec: int = Field(default=300)
+    # The vault uses relative Markdown links; `[[wikilinks]]` parsing is opt-in (task 022).
+    vault_wikilinks: bool = Field(default=False)
 
     db_dsn: str = Field(
         default="postgresql://notekeeper:notekeeper_secret_change_me@127.0.0.1:5432/notekeeper"

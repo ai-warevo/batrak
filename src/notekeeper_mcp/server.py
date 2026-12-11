@@ -29,7 +29,7 @@ from notekeeper_core.path_jail import (
 )
 from notekeeper_core.section_patcher import extract_section
 from notekeeper_mcp.config import load_settings
-from notekeeper_mcp.formatting import _call, client_id, frame_vault_note
+from notekeeper_mcp.formatting import _call, client_id, frame_vault_note, render_links
 from notekeeper_mcp.indexer.watcher import VaultIndexer, WatcherService
 from notekeeper_mcp.storage.embedder import EmbeddingClient
 from notekeeper_mcp.storage.repository import (
@@ -57,6 +57,8 @@ class AppContext:
     indexer: VaultIndexer
     git: GitSync
     mutator: VaultMutator
+    # Deployment default is `False`: the vault links with relative Markdown paths.
+    wikilinks: bool = False
 
 
 @asynccontextmanager
@@ -70,7 +72,7 @@ async def _lifespan(server: MCPServer[AppContext]) -> AsyncIterator[AppContext]:
     await apply_migrations(settings.db_dsn, MIGRATIONS_SQL)
     pool = await create_pool(settings.db_dsn)
     embedder = EmbeddingClient(settings.ai_embed_url, settings.embed_timeout_sec)
-    indexer = VaultIndexer(pool, embedder, root)
+    indexer = VaultIndexer(pool, embedder, root, wikilinks=settings.vault_wikilinks)
     # Reconcile BEFORE the watcher starts: otherwise observer events race a
     # half-populated index and chunks are embedded twice (task 009 §6).
     log.info("startup index reconciled: %s", await indexer.reconcile_startup())
@@ -88,6 +90,7 @@ async def _lifespan(server: MCPServer[AppContext]) -> AsyncIterator[AppContext]:
             indexer=indexer,
             git=git,
             mutator=VaultMutator(root, git),
+            wikilinks=settings.vault_wikilinks,
         )
         runtime = app
         yield app
@@ -154,9 +157,9 @@ def _register_read_tools(server: MCPServer[AppContext]) -> None:
                 return "No matching notes."
             parts = []
             for hit in hits:
-                # Wikilinks are note-derived text too, so they belong *inside* the
+                # Links are note-derived text too, so they belong *inside* the
                 # quarantine of the snippet they came from, never after the closing tag.
-                links = " ".join(f"[[{link}]]" for link in hit.outgoing_links)
+                links = render_links(hit.outgoing_links, wikilinks=app.wikilinks)
                 body = f"{hit.snippet}\n\nLinks: {links}" if links else hit.snippet
                 parts.append(frame_vault_note(hit.file_path, body, hit.heading_path))
             return "\n\n".join(parts)

@@ -10,12 +10,12 @@ All tools are exposed via `MCPServer` (mcp 2.x) over Streamable HTTP / SSE.
   * `tag: str = ""` — Optional single tag filter without `#` (empty = no filter).
   * `folder: str = ""` — Optional folder prefix filter (e.g. `"Projects/"`).
   * `limit: int = 5` — Max results to return (clamped to `1..10`).
-* **Behavior:** Embeds `"search_query: " + query`, runs RRF hybrid search, returns formatted snippets wrapped in `<vault_note>` tags with file paths, heading breadcrumbs, and outgoing `[[wikilinks]]`.
+* **Behavior:** Embeds `"search_query: " + query`, runs RRF hybrid search, returns formatted snippets wrapped in `<vault_note>` tags with file paths, heading breadcrumbs, and outgoing links rendered as `[Label](path.md)` (as `[[Target]]` when `VAULT_WIKILINKS=true`). Stored values differ by syntax: a Markdown link is a vault-relative `.md` path (`[MCP](../mcp.md)` in `Areas/it/README.md` → `Areas/mcp.md`), a wikilink is a bare note name that only Obsidian's index can resolve; images, other schemes, non-`.md` targets and anchors contribute nothing. Both shapes live in `note_chunks.outgoing_links` — no migration.
 
 ## 2. `read_note`
 * **Description:** `Read full note content or a specific markdown section by heading.`
 * **Parameters:**
-  * `path: str` — Relative path inside vault (e.g. `"Daily/2026-12-11.md"`).
+  * `path: str` — Relative path inside vault (e.g. `"Daily/2026/2026-12-11.md"`).
   * `heading: str = ""` — Optional exact heading text without `#` (empty = read whole file).
 * **Behavior:** Validates path jail. If `heading` is provided, extracts only that heading and its subsections until the next heading of equal or higher level. Wraps output in `<vault_note path="...">...</vault_note>` and truncates to 12,000 chars with a `[TRUNCATED]` marker if oversized.
 

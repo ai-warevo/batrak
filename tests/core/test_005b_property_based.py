@@ -107,6 +107,33 @@ def test_chunk_invariants_hold(text: str) -> None:
         )
 
 
+@given(_BODY_TEXT)
+def test_links_are_vault_relative_in_both_modes(text: str) -> None:
+    plain = chunk_markdown(NOTE_PATH, text, wikilinks=False)
+    both = chunk_markdown(NOTE_PATH, text, wikilinks=True)
+    for plain_chunk, both_chunk in zip(plain, both, strict=True):
+        assert all(link.endswith(".md") for link in plain_chunk.outgoing_links)
+        # The flag only adds wikilinks; it never changes or removes a Markdown link.
+        plain_links = {link.casefold() for link in plain_chunk.outgoing_links}
+        assert plain_links <= {link.casefold() for link in both_chunk.outgoing_links}
+        for link in (*plain_chunk.outgoing_links, *both_chunk.outgoing_links):
+            assert not link.startswith(("/", "../"))
+
+
+# Schemes, anchors, escapes, percent-encoding and path segments a link target can carry.
+_LINK_TARGET = st.text(alphabet="abc./:\\%?#- ", max_size=12)
+
+
+@given(_ANY_TEXT, _LINK_TARGET)
+def test_markdown_links_never_escape_the_vault(text: str, target: str) -> None:
+    # `NOTE_PATH` sits one folder down: `../` stays inside, `../../` must be dropped.
+    chunks = chunk_markdown(NOTE_PATH, f"[x]({target})\n{text}", wikilinks=False)
+    for chunk in chunks:
+        for link in chunk.outgoing_links:
+            assert link.endswith(".md")
+            assert not link.startswith(("/", "../"))
+
+
 @given(_ANY_TEXT)
 def test_chunking_is_deterministic_and_crlf_equivalent(text: str) -> None:
     lf = text.replace("\r\n", "\n").replace("\r", "\n")

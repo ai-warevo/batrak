@@ -10,7 +10,7 @@
 
 ### Functional Requirements (FR)
 * **FR-A1 (Live & Startup Indexing):** Sync `.md` files on startup (via `sha256` diff) and in real time via `watchdog`.
-* **FR-A2 (Heading-Aware Chunking):** Split `.md` files by `H1`–`H3` headings while preserving heading breadcrumbs (`Title > H2 > H3`), YAML frontmatter, `#tags`, and `[[wikilinks]]`, ignoring `#` inside fenced code blocks.
+* **FR-A2 (Heading-Aware Chunking):** Split `.md` files by `H1`–`H3` headings while preserving heading breadcrumbs (`Title > H2 > H3`), YAML frontmatter, `#tags`, and relative Markdown links; `[[wikilinks]]` are opt-in via `VAULT_WIKILINKS` (default off), ignoring `#` inside fenced code blocks. Storage is asymmetric on purpose: a Markdown link is stored as a jail-safe vault-relative `.md` path (`[MCP](../mcp.md)` in `Areas/it/README.md` → `Areas/mcp.md`, ready for `read_note`), a wikilink as a bare note name only Obsidian's index can resolve; images, other schemes, non-`.md` targets, anchors and links that would climb out of the vault contribute nothing.
 * **FR-A3 (Hybrid Retrieval):** Combine `pgvector` cosine similarity (768d) and PostgreSQL `tsvector` full-text search (Russian + English) via Reciprocal Rank Fusion (RRF).
 * **FR-A4 (Granular Markdown Mutations):** Provide `search_vault`, `read_note`, `create_note`, `append_to_note`, `update_section`, and `delete_note`, framing all returned note content in `<vault_note>` tags against prompt injection.
 * **FR-A5 (Local Git Commit + Built-in Background Sync):** Auto-commit every tool mutation locally with caller attribution (`mcp(<X-Client>): <action> <path>`). Run a single async background task inside `notekeeper_mcp` (`VAULT_GIT_SYNC_INTERVAL_SEC`, default `300s`, disabled if no remote is configured) that acquires `git_lock` and executes `git pull --rebase --autostash` followed by `git push`. On rebase conflict, immediately run `git rebase --abort` and log an `ERROR` without leaving conflict markers in `.md` files.
@@ -158,17 +158,18 @@ The repository uses a `uv` workspace with three strictly isolated packages. Laye
 ~~~text
 Obsi.Note-O-Keeper/
 ├── pyproject.toml                     # Root uv workspace, ruff, mypy, pytest, import-linter config
-├── docker-compose.yml                 # pgvector, notekeeper-mcp, notekeeper-bot
+├── docker-compose.yml                 # pgvector, notekeeper-mcp, notekeeper-bot (+ observability profile)
+├── examples/vault/                    # Sanitized fictional PARA vault: format contract for tests, Evals and docs
 ├── migrations/
 │   └── 001_init.sql                   # PostgreSQL + pgvector + tsvector DDL
 ├── src/
 │   ├── notekeeper_core/               # Layer 0 (Pure domain & AST — zero external I/O)
 │   │   ├── models.py                  # NoteChunk, SearchHit, DiffPreview, ToolError
 │   │   ├── path_jail.py               # resolve_vault_path() confinement & dot-dir blocklist
-│   │   ├── markdown_ast.py            # Heading-aware chunker (H1-H3), frontmatter, tags, [[links]]
+│   │   ├── markdown_ast.py            # Heading-aware chunker (H1-H3), frontmatter, tags, links: relative Markdown (wikilinks behind VAULT_WIKILINKS)
 │   │   └── section_patcher.py         # extract_section, append_to_section, replace_section, unified diff
 │   ├── notekeeper_mcp/                # Layer 1 (Server — depends ONLY on notekeeper_core)
-│   │   ├── config.py                  # Pydantic Settings (VAULT_ROOT, DB_DSN, AI_EMBED_URL, VAULT_GIT_SYNC_INTERVAL_SEC)
+│   │   ├── config.py                  # Pydantic Settings (VAULT_ROOT, DB_DSN, AI_EMBED_URL, VAULT_GIT_SYNC_INTERVAL_SEC, VAULT_WIKILINKS)
 │   │   ├── storage/
 │   │   │   ├── repository.py          # asyncpg pool, SHA-256 incremental upsert, RRF hybrid query
 │   │   │   └── embedder.py            # Async HTTP client to :6970 (search_document / search_query)
@@ -210,7 +211,7 @@ Obsi.Note-O-Keeper/
 
 ### Flow A: Indexing & File Synchronization (Disk -> PostgreSQL)
 1. **Startup Reconciliation (`indexer/watcher.py`):** Scans all `*.md` files under `VAULT_ROOT` (excluding `.git`, `.obsidian`, `.trash`), computes `file_sha256`, and compares against `indexed_files`. Unchanged files are skipped; deleted files are purged via `ON DELETE CASCADE`.
-2. **AST Chunking (`notekeeper_core/markdown_ast.py`):** Parses modified files into sections by `H1`–`H3` headings (ignoring `#` inside fenced code blocks), attaches heading breadcrumbs (`Note > H2 > H3`), extracts YAML/inline `#tags` and `[[wikilinks]]`, and computes per-chunk `content_hash`.
+2. **AST Chunking (`notekeeper_core/markdown_ast.py`):** Parses modified files into sections by `H1`–`H3` headings (ignoring `#` inside fenced code blocks), attaches heading breadcrumbs (`Note > H2 > H3`), extracts YAML/inline `#tags`, relative Markdown links (vault-resolved `.md` paths) and, when `VAULT_WIKILINKS` is on, `[[wikilinks]]`, and computes per-chunk `content_hash`.
 3. **Delta Embedding (`storage/embedder.py`):** Fetches existing chunk hashes from Postgres and sends **only** new or modified chunks (prefixed with `"search_document: "`) to `nomic-embed-text-v1.5` (`:6970`).
 4. **Live Watchdog & Git Pull:** `watchdog` listens for `inotify` events (including changes pulled from remote Git by `vault/git_sync.py`), debounces bursts for `300 ms`, and triggers steps 2–3.
 

@@ -66,7 +66,7 @@ _REL_PATH = st.lists(_SEGMENT, min_size=1, max_size=3).map(lambda parts: "/".joi
 | # | Test name | Invariant |
 | :- | :-- | :-- |
 | 1 | `test_chunk_markdown_never_raises` | Totality: any `_ANY_TEXT` returns a list. A parser that throws on a lone `~` or a 3-heading deep fence is a crash in the indexer, not an "edge case". |
-| 2 | `test_chunk_invariants_hold` | For the same input: `chunk_index` is exactly `0..N-1`; every `content` is non-empty; `heading_path` non-empty; `content_hash == compute_content_hash(heading_path, content)`; every `file_path` equals the input path; no tag starts with `#` or contains whitespace; no `outgoing_links` entry contains `[[`, `]]`, a pipe character or `#`. |
+| 2 | `test_chunk_invariants_hold` | For the same input: `chunk_index` is exactly `0..N-1`; every `content` is non-empty; `heading_path` non-empty; `content_hash == compute_content_hash(heading_path, content)`; every `file_path` equals the input path; no tag starts with `#` or contains whitespace; no `outgoing_links` entry contains `[[`, `]]`, a pipe character or `#`. *Task 022:* in both modes no link starts with `/` or `../`, every Markdown-link value ends in `.md` or is a bare wikilink target, and a planted arbitrary link target never emits a path that escapes the vault. |
 | 3 | `test_chunking_is_deterministic_and_crlf_equivalent` | `chunk_markdown(p, t)` twice → identical field tuples, **and** `chunk_markdown(p, t.replace("\n", "\r\n"))` → identical field tuples. Compare with a helper returning `[(c.heading_path, c.chunk_index, c.content, tuple(c.tags), tuple(c.outgoing_links), c.content_hash) for c in chunks]`. |
 | 4 | `test_frontmatter_is_never_indexed_and_tags_propagate` | Prefix any text with `---\ntags: [alpha]\n---\n`: no chunk body contains the frontmatter lines, and every chunk has `alpha` in `{t.casefold() for t in chunk.tags}`. |
 | 5 | `test_fenced_content_is_opaque` | For body lines built from an alphabet without backtick, `~`, `#`, `[`, `]` and pipe: build `"## H"`, a blank line, then `body` wrapped in a plain triple-backtick fence — the result has **only** empty tags and links, i.e. the fence hides headings, tags and wikilinks from the scanner. |
@@ -151,6 +151,9 @@ and the new `AGENTS.md` §5 rule. The whole file runs in **2.7 s** at `max_examp
 2. `_WIKILINK_RE` allowed `[` inside a link target, so `[[[[x]]` produced the link `[[x` — delimiters
    included — in `outgoing_links`. The character class is now `[^\[\]|#]+` (`markdown_ast.py`, one
    line). The 89 pre-existing example tests (004/005) still pass unchanged.
+3. *Task 022:* `_jail_safe` also drops rooted or climbing wikilink targets (`[[../x]]`, `[[/x]]`), so the
+   same no-escape invariant holds for both link syntaxes — `test_links_are_vault_relative_in_both_modes`
+   and `test_markdown_links_never_escape_the_vault` (a planted arbitrary target, `wikilinks=False`).
 
 **Gate (all green):**
 ```

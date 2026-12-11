@@ -35,9 +35,10 @@ MTIME = 1_700_000_000_000_000_000
 TEXT_4 = "# A\n\nalpha\n\n## B\n\nbeta\n\n## C\n\ngamma\n\n## D\n\ndelta\n"
 TEXT_3 = "# A\n\nalpha\n\n## B\n\nbeta\n\n## C\n\ngamma\n"
 # Triple-quoted on purpose: ruff (RUF001) flags Cyrillic confusables in escaped strings.
+# Both link syntaxes in one line: the wikilink stays a bare name, the Markdown link resolves.
 TEXT_RU = """# Раздел
 
-Привет, мир! #заметки [[Другая заметка]]
+Привет, мир! #заметки [[Другая заметка]] и [заметка](Areas/заметка.md)
 """
 
 
@@ -196,4 +197,4 @@ async def test_upsert_handles_unicode_and_tags(pool: asyncpg.Pool) -> None:
     assert row["heading_path"] == "Раздел"
     assert row["content"].startswith("# Раздел")
     assert row["tags"] == ["заметки"]
-    assert row["outgoing_links"] == ["Другая заметка"]
+    assert row["outgoing_links"] == ["Другая заметка", "Areas/заметка.md"]

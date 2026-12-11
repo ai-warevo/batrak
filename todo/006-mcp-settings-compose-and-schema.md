@@ -47,7 +47,7 @@ def load_settings() -> Settings:
     return Settings()
 ```
 Notes:
-* Field names are lower-case because `pydantic-settings` matches env names case-insensitively: `VAULT_ROOT` → `vault_root`, `DB_DSN` → `db_dsn`, `AI_EMBED_URL` → `ai_embed_url`, `VAULT_GIT_SYNC_INTERVAL_SEC` → `vault_git_sync_interval_sec`. These are exactly the names in `.env.example`; do not invent extra env vars.
+* Field names are lower-case because `pydantic-settings` matches env names case-insensitively: `VAULT_ROOT` → `vault_root`, `DB_DSN` → `db_dsn`, `AI_EMBED_URL` → `ai_embed_url`, `VAULT_GIT_SYNC_INTERVAL_SEC` → `vault_git_sync_interval_sec`, `VAULT_WIKILINKS` → `vault_wikilinks` (default `false`, added by task 022). These are exactly the names in `.env.example`; do not invent extra env vars.
 * `extra="ignore"` prevents a stray env var from crashing the service.
 * **Secret hygiene (`AGENTS.md §3`):** never `print()` or `logger.info()` the whole `Settings` object and never log `db_dsn`. Do not add a `__repr__` hack — just never log it.
 
@@ -147,7 +147,7 @@ MCP_URL=http://localhost:4242/mcp
 # --- Obsidian Vault & Git Sync (VAULT_*) ---
 VAULT_ROOT=/path/to/your/obsidian/vault
 VAULT_GIT_SYNC_INTERVAL_SEC=300
-
+VAULT_WIKILINKS=false
 # --- Single PostgreSQL 17 + pgvector Database (DB_*) ---
 DB_USER=notekeeper
 DB_PASSWORD=notekeeper_secret_change_me

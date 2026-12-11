@@ -1,0 +1,6 @@
+# Obsidian per-device state, plugin cache and scratch notes
+.obsidian/workspace.json
+.obsidian/plugins/*
+.trash/
+error_*.md
+.DS_Store

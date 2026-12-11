@@ -8,18 +8,23 @@ if users start authoring setext notes.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import unquote
 
 from notekeeper_core.models import NoteChunk
+from notekeeper_core.path_jail import MD_SUFFIX
 
 _HEADING_RE = re.compile(r"^( {0,3})(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
 _FENCE_RE = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
 _TAG_RE = re.compile(r"(?<![\w/#])#([^\W\d_][\w\-/]*)")
 # `[` is excluded too: without it `[[[[x]]` yields the link target `[[x` (task 005b).
 _WIKILINK_RE = re.compile(r"\[\[([^\[\]|#]+)(?:[#|][^\]]*)?\]\]")
+# `(?<!!)` skips image syntax: an attachment is not an outgoing note link.
+_MDLINK_RE = re.compile(r"(?<!!)\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+[\"'][^)]*[\"'])?[^)]*\)")
 _CODE_SPAN_RE = re.compile(r"`+[^`]*`+")
 _MAX_SPLIT_LEVEL = 3
 
@@ -84,8 +89,12 @@ def note_title(file_path: str) -> str:
     return Path(file_path).stem
 
 
-def chunk_markdown(file_path: str, text: str) -> list[NoteChunk]:
-    """Split a note into H1-H3 sections with breadcrumbs, tags and links."""
+def chunk_markdown(file_path: str, text: str, *, wikilinks: bool = True) -> list[NoteChunk]:
+    """Split a note into H1-H3 sections with breadcrumbs, tags and links.
+
+    Markdown links are always extracted, resolved to vault-relative `.md` paths;
+    `[[wikilinks]]` (bare note names) only when `wikilinks` is True.
+    """
     lines = normalise_lines(text)
     frontmatter, body = _split_frontmatter(lines)
     file_tags = _frontmatter_tags(frontmatter)
@@ -129,7 +138,7 @@ def chunk_markdown(file_path: str, text: str) -> list[NoteChunk]:
         content = _render(section.lines)
         if not content:
             continue
-        inline_tags, links = _extract(section.scan_lines)
+        inline_tags, links = _extract(section.scan_lines, file_path, wikilinks=wikilinks)
         chunks.append(
             NoteChunk(
                 file_path=file_path,
@@ -224,11 +233,46 @@ def _dedupe(values: Iterable[str]) -> list[str]:
     return result
 
 
-def _extract(text_lines: list[str]) -> tuple[list[str], list[str]]:
+def _extract(
+    text_lines: list[str], file_path: str, *, wikilinks: bool
+) -> tuple[list[str], list[str]]:
     tags: list[str] = []
     links: list[str] = []
     for line in text_lines:
         scrubbed = _CODE_SPAN_RE.sub("", line)
-        tags.extend(_TAG_RE.findall(scrubbed))
-        links.extend(link.strip() for link in _WIKILINK_RE.findall(scrubbed))
+        # A link's label and target are opaque: `[top](#heading)` is no `#heading` tag.
+        tags.extend(_TAG_RE.findall(_MDLINK_RE.sub("", scrubbed)))
+        if wikilinks:
+            # A wikilink is a bare note *name*; a rooted or climbing one is no name at all.
+            links.extend(
+                link.strip() for link in _WIKILINK_RE.findall(scrubbed) if _jail_safe(link.strip())
+            )
+        links.extend(
+            resolved
+            for target in _MDLINK_RE.findall(scrubbed)
+            if (resolved := _resolve_md_link(file_path, target)) is not None
+        )
     return _dedupe(tags), _dedupe(link for link in links if link)
+
+
+def _jail_safe(path: str) -> bool:
+    """Vault-relative means never rooted and never climbing out of the vault."""
+    return not path.startswith(("/", "../")) and path not in {"", ".", ".."}
+
+
+# ponytail: `.md` targets only; upgrade path = a filename index for extension-less Obsidian links.
+def _resolve_md_link(file_path: str, target: str) -> str | None:
+    """Markdown link target -> jail-safe vault-relative `.md` path, or None to drop it.
+
+    Lexical only (no filesystem): the containing note's folder plus the normalised
+    target, so `[MCP](../mcp.md)` in `Areas/it/README.md` becomes `Areas/mcp.md`.
+    Images, other schemes, non-notes and anchors are dropped.
+    """
+    target = unquote(target).split("#", 1)[0].split("?", 1)[0].replace("\\", "/")
+    # A colon in the first segment is a scheme (`https:`, `mailto:`, `C:\`), never a note.
+    if not target or ":" in target.split("/", 1)[0]:
+        return None
+    if target.startswith("/") or not target.lower().endswith(MD_SUFFIX):
+        return None
+    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(file_path), target))
+    return resolved if _jail_safe(resolved) else None
