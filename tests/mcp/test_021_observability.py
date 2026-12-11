@@ -451,17 +451,19 @@ def test_compose_has_observability_profile() -> None:
         assert "profiles:" not in services[name]  # plain `docker compose up` starts them
 
 
-def test_compose_bot_publishes_the_metrics_port_and_env() -> None:
+def test_compose_bot_publishes_one_loopback_port_and_no_metrics_env() -> None:
     bot = _services()["notekeeper-bot"]
-    assert 'TG_METRICS_PORT: "9091"' in bot
-    assert "127.0.0.1:9091:9091" in bot
-    assert '"8080:8080"' in bot  # appended, not replaced
+    # One port for `/health` and `/metrics`, on loopback: the operator's curl only.
+    assert '"127.0.0.1:8080:8080"' in bot
+    assert "TG_METRICS_PORT" not in bot
+    assert "9091" not in bot
 
 
 def test_prometheus_scrapes_both_services() -> None:
     config = (ROOT / "tools/prometheus/prometheus.yml").read_text(encoding="utf-8")
     assert "notekeeper-mcp:4242" in config
-    assert "notekeeper-bot:9091" in config
+    assert "notekeeper-bot:8080" in config
+    assert "9091" not in config
 
 
 def test_grafana_dashboard_is_valid_json_and_covers_required_areas() -> None:

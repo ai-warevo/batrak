@@ -350,6 +350,8 @@ async def test_lifespan_orders_startup_and_teardown(
         vault_root=tmp_path,
         db_dsn="postgresql://unused",
         ai_embed_url="http://embed.test",
+        ai_embed_api_key="",
+        ai_embed_model="nomic-embed-text-v1.5",
         embed_timeout_sec=1.0,
         vault_git_sync_interval_sec=60,
         vault_wikilinks=False,

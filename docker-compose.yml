@@ -8,23 +8,28 @@ services:
   postgres:
     image: pgvector/pgvector:pg17
     environment:
-      POSTGRES_USER: ${DB_USER:-notekeeper}
+      POSTGRES_USER: ${DB_USER:-notekeeper_user}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-notekeeper_secret_change_me}
-      POSTGRES_DB: ${DB_NAME:-notekeeper}
+      POSTGRES_DB: ${DB_NAME:-notekeeper_db}
     ports: ["${DB_PORT:-5432}:5432"]
     volumes: ["nk_pg:/var/lib/postgresql/data"]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-notekeeper} -d ${DB_NAME:-notekeeper}"]
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-notekeeper_user} -d ${DB_NAME:-notekeeper_db}"]
       interval: 5s
       timeout: 5s
       retries: 10
 
   notekeeper-mcp:
+    # `build:` stays for local development; the built image carries the release name,
+    # which is also what `.github/workflows/on_wfd__release.yml` pushes to GHCR
+    # (tags: the bare VERSION, and `latest`). The vpsqa stack pulls
+    # `:${NOTEKEEPER_VERSION}`; pull-only deployments must never build.
+    image: ghcr.io/ai-warevo/notekeeper-mcp
     build: { context: ., dockerfile: Dockerfile.mcp }
     environment:
       VAULT_ROOT: /vault
       # Service names are the compose DNS names: `postgres`, never localhost.
-      DB_DSN: postgresql://${DB_USER:-notekeeper}:${DB_PASSWORD:-notekeeper_secret_change_me}@postgres:5432/${DB_NAME:-notekeeper}
+      DB_DSN: postgresql://${DB_USER:-notekeeper_user}:${DB_PASSWORD:-notekeeper_secret_change_me}@postgres:5432/${DB_NAME:-notekeeper_db}
       # llama.cpp embeddings run on the host, not in a container.
       AI_EMBED_URL: http://host.docker.internal:6970/v1/embeddings
       MCP_HOST: 0.0.0.0
@@ -52,6 +57,7 @@ services:
     restart: unless-stopped
 
   notekeeper-bot:
+    image: ghcr.io/ai-warevo/notekeeper-bot
     build: { context: ., dockerfile: Dockerfile.bot }
     environment:
       # `:?` makes `docker compose up` fail fast with a readable message instead of
@@ -61,13 +67,12 @@ services:
       AI_LLM_URL: http://host.docker.internal:6969/v1
       AI_LLM_MODEL: ${AI_LLM_MODEL:-gemma-3-12b-it}
       MCP_URL: http://notekeeper-mcp:4242/mcp
-      DB_DSN: postgresql://${DB_USER:-notekeeper}:${DB_PASSWORD:-notekeeper_secret_change_me}@postgres:5432/${DB_NAME:-notekeeper}
-      # Prometheus scrape port for the bot's own metrics; the code default is the same
-      # number, compose sets it so the container value is explicit. No `.env` key.
-      TG_METRICS_PORT: "9091"
+      DB_DSN: postgresql://${DB_USER:-notekeeper_user}:${DB_PASSWORD:-notekeeper_secret_change_me}@postgres:5432/${DB_NAME:-notekeeper_db}
     ports:
-      - "8080:8080"              # /health
-      - "127.0.0.1:9091:9091"    # operator curl; Prometheus scrapes via the service name
+      # One port for `/health` and `/metrics` (loopback: the operator's curl; Prometheus
+      # scrapes over the compose network). In production the vpsqa stack scrapes the
+      # same port with nothing published.
+      - "127.0.0.1:8080:8080"
     extra_hosts: ["host.docker.internal:host-gateway"]
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request as u;u.urlopen('http://127.0.0.1:8080/health',timeout=3)\""]

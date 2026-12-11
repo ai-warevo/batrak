@@ -71,7 +71,12 @@ async def _lifespan(server: MCPServer[AppContext]) -> AsyncIterator[AppContext]:
     # `init` registers the `vector` codec, which does not exist on a fresh database.
     await apply_migrations(settings.db_dsn, MIGRATIONS_SQL)
     pool = await create_pool(settings.db_dsn)
-    embedder = EmbeddingClient(settings.ai_embed_url, settings.embed_timeout_sec)
+    embedder = EmbeddingClient(
+        settings.ai_embed_url,
+        settings.embed_timeout_sec,
+        api_key=settings.ai_embed_api_key,
+        model=settings.ai_embed_model,
+    )
     indexer = VaultIndexer(pool, embedder, root, wikilinks=settings.vault_wikilinks)
     # Reconcile BEFORE the watcher starts: otherwise observer events race a
     # half-populated index and chunks are embedded twice (task 009 §6).

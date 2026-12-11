@@ -4,24 +4,22 @@ One id per Telegram update (`TraceIdMiddleware`) travels as `X-Trace-Id` on ever
 call (`inject_trace_id`, attached to the bridge's shared `httpx2` client through
 `http_client_kwargs`), which is what correlates a bot turn with the MCP server's
 `notekeeper_mcp_tool_calls_total`. Metrics live in `prometheus-client`'s default
-registry and are served by `MetricsServer` on `TG_METRICS_PORT`: no OpenTelemetry.
-`prometheus-client` re-adds `_total` on exposition.
+registry; `__main__.HealthRunner` serves it at `/metrics` next to `/health` on the
+single port 8080. No OpenTelemetry. `prometheus-client` re-adds `_total` on exposition.
 """
 
 from __future__ import annotations
 
 import logging
-import threading
 import uuid
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from typing import Any
-from wsgiref.simple_server import WSGIServer
 
 import httpx2
 from aiogram import BaseMiddleware
 from aiogram.types import TelegramObject
-from prometheus_client import Counter, Histogram, start_http_server
+from prometheus_client import Counter, Histogram
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s trace=%(trace_id)s %(message)s"
 
@@ -116,25 +114,3 @@ def configure_logging() -> None:
     for handler in logging.getLogger().handlers:
         if not any(isinstance(f, TraceIdLogFilter) for f in handler.filters):
             handler.addFilter(TraceIdLogFilter())
-
-
-class MetricsServer:
-    """`start_http_server` is a daemon thread; a bind failure must not kill the bot."""
-
-    def __init__(self, port: int) -> None:
-        self._port = port
-        self._httpd: WSGIServer | None = None
-        self._thread: threading.Thread | None = None
-
-    def start(self) -> None:
-        try:
-            self._httpd, self._thread = start_http_server(self._port, addr="0.0.0.0")
-        except (OSError, ValueError):  # port taken, or out of range
-            logging.getLogger(__name__).exception("metrics server disabled")
-
-    def stop(self) -> None:
-        if self._httpd is not None:
-            self._httpd.shutdown()
-            self._httpd.server_close()  # `shutdown()` alone leaves the socket bound
-        if self._thread is not None:
-            self._thread.join(timeout=2)

@@ -21,9 +21,12 @@ class BotSettings(BaseSettings):
 
     ai_llm_url: str = Field(default="http://localhost:6969/v1")
     ai_llm_model: str = Field(default="gemma-3-12b-it")
+    # Bearer token for an OpenAI-compatible API that needs one. Empty keeps the
+    # `Bearer local` placeholder, which a local llama.cpp ignores. Never log it.
+    ai_api_key: str = Field(default="")
     mcp_url: str = Field(default="http://localhost:4242/mcp")
     db_dsn: str = Field(
-        default="postgresql://notekeeper:notekeeper_secret_change_me@127.0.0.1:5432/notekeeper"
+        default="postgresql://notekeeper_user:notekeeper_secret_change_me@127.0.0.1:5432/notekeeper_db"
     )
 
     # `AGENTS.md` §2 pins the agent loop to these two numbers; they are settings only
@@ -33,8 +36,6 @@ class BotSettings(BaseSettings):
     # NFR-01 tool output cap, and the Telegram hard limit for one message.
     max_tool_output_chars: int = Field(default=16000)
     max_message_chars: int = Field(default=4096)
-    # Prometheus scrape port for the bot's own metrics (`observability.py`); optional.
-    tg_metrics_port: int = Field(default=9091)
 
 
 def load_bot_settings() -> BotSettings:

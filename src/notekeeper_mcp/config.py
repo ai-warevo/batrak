@@ -22,10 +22,14 @@ class Settings(BaseSettings):
     vault_wikilinks: bool = Field(default=False)
 
     db_dsn: str = Field(
-        default="postgresql://notekeeper:notekeeper_secret_change_me@127.0.0.1:5432/notekeeper"
+        default="postgresql://notekeeper_user:notekeeper_secret_change_me@127.0.0.1:5432/notekeeper_db"
     )
 
     ai_embed_url: str = Field(default="http://127.0.0.1:6970/v1/embeddings")
+    # Bearer token for an embeddings API that needs one. Empty = no auth header.
+    ai_embed_api_key: str = Field(default="")
+    # Must be an embedding model producing `EMBEDDING_DIM`-dimensional vectors.
+    ai_embed_model: str = Field(default="nomic-embed-text-v1.5")
     embed_timeout_sec: float = Field(default=30.0)
 
     mcp_host: str = Field(default="0.0.0.0")

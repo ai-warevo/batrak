@@ -2,6 +2,9 @@
 
 Both processes share a single PostgreSQL 17 database (`pgvector/pgvector:pg17`) addressed by `DB_DSN`.
 `notekeeper_mcp` owns §1; `notekeeper_bot` owns §2 in the same database. SQLite is not used anywhere.
+The names are the same in every environment: database `notekeeper_db`, role `notekeeper_user` (the
+role owns the database and applies both schemas; it is not a superuser). In production that database
+is one of several on the `vpsqa` stack's Postgres, created by the stack's own init scripts.
 
 ## 1. PostgreSQL Schema (`migrations/001_init.sql`)
 

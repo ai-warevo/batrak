@@ -1,0 +1,102 @@
+# on_wfd__release — build both images, smoke them, push to GHCR. Manual only.
+name: on_wfd__release
+
+on:
+  workflow_dispatch: {}
+
+# `packages: write` is granted to the `images` job alone (below), the only one that
+# pushes. A called workflow can only narrow the caller's permissions.
+permissions:
+  contents: read
+
+jobs:
+  # The image tag IS the content of VERSION: the vpsqa stack sets `NOTEKEEPER_VERSION`
+  # from that file and pulls `:${NOTEKEEPER_VERSION}`. So VERSION is read verbatim, not
+  # auto-bumped — bump it in a commit before dispatching. The same strict X.Y.Z shape as
+  # smlq_sfw: no leading zeros, no pre-release, no `v` prefix, no newlines.
+  # ponytail: no git tag / CHANGELOG / GitHub Release; when they are needed, replace this
+  # job with the org's `reusable__release__publish.yml` (it commits VERSION and tags).
+  resolve_version:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - id: version
+        shell: bash
+        run: |
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          if ! grep -qxE '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' <<< "$VERSION"; then
+            echo "::error::VERSION must be bare semver X.Y.Z (e.g. 0.1.0), got '$VERSION'"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "releasing $VERSION"
+
+  # The push gate (on_push__main.yml) runs only for `main`: a release built from a branch
+  # would publish images whose commit was never gated.
+  images:
+    needs: resolve_version
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: mcp
+            dockerfile: Dockerfile.mcp
+          - name: bot
+            dockerfile: Dockerfile.bot
+    env:
+      IMAGE: ghcr.io/ai-warevo/notekeeper-${{ matrix.name }}
+      VERSION: ${{ needs.resolve_version.outputs.version }}
+    steps:
+      # Third-party actions are pinned to the commit their tag names; the same commits
+      # as every workflow in ai-warevo (smlq_sfw).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=latest
+            type=raw,value=${{ env.VERSION }}
+
+      - name: Build (loaded locally; pushed only after the smoke test below)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: false
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          load: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # No provenance and no SBOM attestations, on purpose: each is a second manifest
+          # per tag in GHCR and in every local pull (the smlq_sfw policy).
+          provenance: false
+          sbom: false
+
+      - name: Smoke test the image the way deployment runs it
+        run: docker run --rm -v "$PWD/tools/release/smoke_image.py:/smoke_image.py:ro" --entrypoint python "$IMAGE:$VERSION" /smoke_image.py ${{ matrix.name }}
+
+      - name: Push
+        run: echo "${{ steps.meta.outputs.tags }}" | xargs -n1 docker push

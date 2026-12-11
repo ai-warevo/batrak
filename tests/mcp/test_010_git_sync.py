@@ -291,3 +291,23 @@ async def test_log_output_is_truncated(tmp_path: Path, caplog: pytest.LogCapture
     errors = [record for record in caplog.records if record.levelno == logging.ERROR]
     assert errors
     assert all(outcome.detail in record.getMessage() for record in errors)
+
+
+async def test_git_ssh_command_reaches_the_subprocess(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The vault remote is an SSH URL and the deploy key travels in `GIT_SSH_COMMAND`.
+
+    `_run` passes no `env=`, so the variable is inherited as-is. Verified without a
+    network: a fake `ssh` prints a marker and fails, and the marker must come back in
+    git's stderr — the same path a real "Permission denied (publickey)" takes.
+    """
+    root, sync = await _vault(tmp_path)
+    _git(root, "remote", "add", "origin", "git@git.example:owner/vault.git")
+    marker = tmp_path / "fake_ssh"
+    marker.write_text("#!/bin/sh\necho SSHCMD-RAN >&2\nexit 42\n", encoding="utf-8")
+    marker.chmod(0o755)
+    monkeypatch.setenv("GIT_SSH_COMMAND", f"{marker} -i /vault-ssh/id_ed25519")
+    outcome = await sync.sync_once()
+    assert outcome.status == "error"
+    assert "SSHCMD-RAN" in outcome.detail

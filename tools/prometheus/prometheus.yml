@@ -8,4 +8,4 @@ scrape_configs:
       - targets: ["notekeeper-mcp:4242"]
   - job_name: notekeeper_bot
     static_configs:
-      - targets: ["notekeeper-bot:9091"]
+      - targets: ["notekeeper-bot:8080"]

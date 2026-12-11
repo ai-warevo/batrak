@@ -58,6 +58,35 @@ def test_mcp_dsn_points_at_service_name() -> None:
     assert "127.0.0.1" not in dsn
 
 
+def test_database_defaults_match_the_production_stack() -> None:
+    """The vpsqa init scripts create `notekeeper_db` owned by `notekeeper_user`; the
+    local compose defaults are the same names, so a DSN written for one fits the other."""
+    services = _services()
+    postgres = services["postgres"]
+    assert "${DB_USER:-notekeeper_user}" in postgres
+    assert "${DB_NAME:-notekeeper_db}" in postgres
+    example = dict(
+        line.split("=", 1)
+        for line in _text(ENV_EXAMPLE).splitlines()
+        if "=" in line and not line.startswith("#")
+    )
+    assert (example["DB_USER"], example["DB_NAME"]) == ("notekeeper_user", "notekeeper_db")
+    assert (
+        "notekeeper_user:notekeeper_secret_change_me@localhost:5432/notekeeper_db"
+        in example["DB_DSN"]
+    )
+
+
+def test_build_services_carry_the_release_image_name() -> None:
+    """`docker compose build` tags the local build with `image:`; the release workflow
+    pushes the same name to GHCR, and the vpsqa stack pulls `:${NOTEKEEPER_VERSION}`."""
+    services = _services()
+    assert "image: ghcr.io/ai-warevo/notekeeper-mcp" in services["notekeeper-mcp"]
+    assert "image: ghcr.io/ai-warevo/notekeeper-bot" in services["notekeeper-bot"]
+    for name in ("notekeeper-mcp", "notekeeper-bot"):
+        assert "build: { context: ., dockerfile: Dockerfile." in services[name]  # still buildable
+
+
 def test_bot_mcp_url_points_at_service_name() -> None:
     assert "MCP_URL: http://notekeeper-mcp:4242/mcp" in _services()["notekeeper-bot"]
 
@@ -125,6 +154,23 @@ def test_dockerfiles_pin_python_312() -> None:
 
 def test_git_installed_in_mcp_image() -> None:
     assert re.search(r"apt-get install[^\n]*\bgit\b", _text(MCP_IMAGE))
+
+
+def test_openssh_client_installed_in_mcp_image() -> None:
+    """The vault remote is SSH: `git` only recommends an ssh client, and the image
+    installs with `--no-install-recommends`, so without this package every pull/push
+    fails with "ssh: command not found"."""
+    assert re.search(r"apt-get install[^\n]*\bopenssh-client\b", _text(MCP_IMAGE))
+
+
+def test_dockerfiles_pin_base_images_by_digest() -> None:
+    """The moving tag behind an unpinned `FROM` makes a rebuild of the same commit a
+    different image. Index digest only (the multi-platform `sha256:` of the tag)."""
+    pinned = re.compile(r"^FROM [^\s@]+@sha256:[0-9a-f]{64}( AS \w+)?$", re.MULTILINE)
+    for image in (MCP_IMAGE, BOT_IMAGE):
+        for line in _text(image).splitlines():
+            if line.startswith("FROM "):
+                assert pinned.fullmatch(line), f"{image.name}: {line}"
 
 
 def test_dockerignore_excludes_tmp_and_tests() -> None:

@@ -125,3 +125,34 @@ async def test_malformed_body_raises_tool_error() -> None:
     )
     with pytest.raises(ToolError, match="Malformed embedding response"):
         await _client(transport).embed_documents(["x"])
+
+
+# --- external API: auth header and model name -----------------------------------------------------
+
+
+async def test_no_authorization_header_without_an_api_key() -> None:
+    requests: list[httpx.Request] = []
+    await _client(_recording(requests)).embed_query("q")
+    assert "authorization" not in requests[0].headers
+
+
+async def test_api_key_is_sent_as_a_bearer_token() -> None:
+    requests: list[httpx.Request] = []
+    client = EmbeddingClient(
+        EMBED_URL, transport=_recording(requests), api_key="sk-example-not-real"
+    )
+    await client.embed_documents(["hello"])
+    await client.embed_query("q")  # the same header on every request, both prefixes
+    assert [request.headers["authorization"] for request in requests] == [
+        "Bearer sk-example-not-real",
+        "Bearer sk-example-not-real",
+    ]
+
+
+async def test_model_name_is_configurable() -> None:
+    requests: list[httpx.Request] = []
+    client = EmbeddingClient(
+        EMBED_URL, transport=_recording(requests), model="text-embedding-3-small"
+    )
+    await client.embed_query("q")
+    assert _payload(requests[0])["model"] == "text-embedding-3-small"

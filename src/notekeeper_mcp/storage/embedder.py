@@ -20,17 +20,26 @@ _ERROR_BODY_LIMIT = 200
 
 
 class EmbeddingClient:
-    """Stateless HTTP client. Pass `transport` to intercept requests in tests."""
+    """Stateless HTTP client. Pass `transport` to intercept requests in tests.
+
+    `api_key` goes out as `Authorization: Bearer` only when set: a local llama.cpp
+    server neither needs nor expects the header. `model` is the server's model name or
+    alias; it must still produce `EMBEDDING_DIM`-dimensional vectors.
+    """
 
     def __init__(
         self,
         embed_url: str,
         timeout_sec: float = 30.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        api_key: str = "",
+        model: str = EMBED_MODEL,
     ) -> None:
         self._embed_url = embed_url
         self._timeout = httpx.Timeout(timeout_sec)
         self._transport = transport
+        self._headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        self._model = model
 
     async def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
         """Embed chunk texts for storage. Empty input never touches the network."""
@@ -49,7 +58,9 @@ class EmbeddingClient:
         return vectors[0]
 
     def _client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(timeout=self._timeout, transport=self._transport)
+        return httpx.AsyncClient(
+            timeout=self._timeout, transport=self._transport, headers=self._headers
+        )
 
     async def _request(
         self, client: httpx.AsyncClient, texts: Sequence[str], prefix: str
@@ -57,7 +68,7 @@ class EmbeddingClient:
         try:
             response = await client.post(
                 self._embed_url,
-                json={"model": EMBED_MODEL, "input": [f"{prefix}{text}" for text in texts]},
+                json={"model": self._model, "input": [f"{prefix}{text}" for text in texts]},
             )
         except httpx.HTTPError as exc:
             # Server down, timeout or bad protocol: a `ToolError` like every other failed

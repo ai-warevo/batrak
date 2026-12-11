@@ -1,17 +1,15 @@
-"""Task 021: bot observability — the metrics server, the per-update trace id, the counters.
+"""Task 021: bot observability — the `/metrics` route, the per-update trace id, the counters.
 
 No Telegram, no database, no MCP server. The `httpx2` hook is read on the wire through a
-`MockTransport`, `MetricsServer` binds a port the OS picks (never the real 9091), and the
+`MockTransport`, `HealthRunner` binds a port the OS picks (never the real 8080), and the
 counters are read from the process-wide registry as deltas.
 """
 
 from __future__ import annotations
 
 import json
-import logging
 import re
 import socket
-import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -19,12 +17,13 @@ from typing import Any, cast
 import httpx2
 import pytest
 from aiogram.types import TelegramObject
-from prometheus_client import REGISTRY
+from aiohttp import ClientSession, hdrs
+from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY
 
+from notekeeper_bot.__main__ import HealthRunner
 from notekeeper_bot.config import BotSettings, load_bot_settings
 from notekeeper_bot.mcp_bridge import CLIENT_NAME, NotekeeperBridge
 from notekeeper_bot.observability import (
-    MetricsServer,
     TraceIdMiddleware,
     _trace_id,
     current_trace_id,
@@ -47,26 +46,26 @@ def sample(name: str, labels: dict[str, str] | None = None) -> float:
     return REGISTRY.get_sample_value(name, labels or {}) or 0.0
 
 
+async def _scrape() -> str:
+    """GET `/metrics` from a real `HealthRunner` on a port the OS picks."""
+    runner = HealthRunner(port=_free_port())
+    await runner.start()
+    try:
+        async with (
+            ClientSession() as session,
+            session.get(f"http://127.0.0.1:{runner.port}/metrics") as resp,
+        ):
+            assert resp.status == 200
+            assert resp.headers[hdrs.CONTENT_TYPE] == CONTENT_TYPE_LATEST
+            return await resp.text()
+    finally:
+        await runner.stop()
+
+
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
-
-
-def _port_is_free(port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            probe.bind(("127.0.0.1", port))
-        except OSError:
-            return False
-    return True
-
-
-def _scrape(port: int) -> str:
-    with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=5) as response:
-        assert response.status == 200
-        return str(response.read().decode())
 
 
 def _event(user_id: int) -> TelegramObject:
@@ -83,63 +82,45 @@ class _Handler:
         return "handled"
 
 
-# --- `MetricsServer` -------------------------------------------------------------------------------
+# --- `/metrics` on the health port ------------------------------------------------------------------
 
 
-def test_metrics_server_serves_metrics() -> None:
-    port = _free_port()
-    server = MetricsServer(port)
-    server.start()
-    try:
-        assert "notekeeper_bot_updates_total" in _scrape(port)
-    finally:
-        server.stop()
-    assert _port_is_free(port)  # `stop()` released the socket
+async def test_metrics_route_serves_metrics() -> None:
+    assert "notekeeper_bot_updates_total" in await _scrape()
 
 
-def test_metrics_server_survives_a_taken_port(caplog: pytest.LogCaptureFixture) -> None:
-    port = _free_port()
-    first = MetricsServer(port)
-    first.start()
-    second = MetricsServer(port)
-    with caplog.at_level(logging.ERROR, logger="notekeeper_bot.observability"):
-        second.start()  # must not raise: the bot keeps running without metrics
-        second.stop()
-    first.stop()
-    assert "metrics server disabled" in caplog.text
-    assert _port_is_free(port)
-
-
-def test_metrics_port_defaults_to_9091(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+async def test_api_key_is_read_from_env_and_the_metrics_port_is_gone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.chdir(tmp_path)  # the repo `.env` is not read
     monkeypatch.delenv("TG_METRICS_PORT", raising=False)
     monkeypatch.setenv("TG_BOT_TOKEN", "42:secret-token")
     monkeypatch.setenv("TG_ALLOWED_USER_IDS", "[42]")
-    assert load_bot_settings().tg_metrics_port == 9091
-    monkeypatch.setenv("TG_METRICS_PORT", "9999")
-    assert load_bot_settings().tg_metrics_port == 9999
+    monkeypatch.delenv("AI_API_KEY", raising=False)
+    settings = load_bot_settings()
+    assert settings.ai_api_key == ""  # the local llama.cpp default: no auth header
+    # One port for both endpoints: there is no metrics port setting to diverge from 8080.
+    assert not hasattr(settings, "tg_metrics_port")
+    monkeypatch.setenv("AI_API_KEY", "sk-example-not-a-real-key")
+    assert load_bot_settings().ai_api_key == "sk-example-not-a-real-key"
 
 
-def test_metrics_body_has_no_secrets(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+async def test_metrics_body_has_no_secrets(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.chdir(tmp_path)
     token = "1234567890:AAFsecret-token-must-not-leak"
     monkeypatch.setenv("TG_BOT_TOKEN", token)
     monkeypatch.setenv("TG_ALLOWED_USER_IDS", "[42]")
-    monkeypatch.setenv("DB_DSN", "postgresql://notekeeper:secret_password@127.0.0.1:5432/nk")
+    monkeypatch.setenv("DB_DSN", "postgresql://notekeeper_user:secret_password@127.0.0.1:5432/nk")
+    monkeypatch.setenv("AI_API_KEY", "sk-example-must-not-leak-either")
     settings = load_bot_settings()
     assert settings.tg_bot_token == token
     assert "secret_password" in settings.db_dsn
     record_update("accepted")
-    port = _free_port()
-    server = MetricsServer(port)
-    server.start()
-    try:
-        body = _scrape(port)
-    finally:
-        server.stop()
+    body = await _scrape()
     assert token not in body
     assert "secret_password" not in body
     assert "postgresql://" not in body
+    assert settings.ai_api_key not in body
 
 
 # --- `X-Trace-Id` on the bridge's shared client ----------------------------------------------------
@@ -340,7 +321,7 @@ def test_llm_metrics_record_status_latency_and_tokens() -> None:
     assert [a - b for a, b in zip(after, before, strict=True)] == [1, 1, 2, 10, 5]
 
 
-def test_dashboard_queries_names_the_bot_scrape_exposes() -> None:
+async def test_dashboard_queries_names_the_bot_scrape_exposes() -> None:
     """A panel that queries a misspelled metric renders empty forever: catch it here."""
     dashboard = json.loads(
         (ROOT / "tools/grafana/dashboards/notekeeper.json").read_text(encoding="utf-8")
@@ -348,13 +329,7 @@ def test_dashboard_queries_names_the_bot_scrape_exposes() -> None:
     exprs = " ".join(t["expr"] for p in dashboard["panels"] for t in p["targets"])
     names: set[str] = set(re.findall(r"notekeeper_bot_[a-z_]+", exprs))
     record_llm("ok", 0.1, 1, 1)  # a histogram exposes its `_bucket` children once observed
-    port = _free_port()
-    server = MetricsServer(port)
-    server.start()
-    try:
-        body = _scrape(port)
-    finally:
-        server.stop()
+    body = await _scrape()
     assert {"notekeeper_bot_updates_total", "notekeeper_bot_reviews_total"} <= names
     for name in sorted(names):
         assert name in body, name

@@ -1,4 +1,4 @@
-"""Task 018: both entrypoints and their `/health` endpoints (`NFR-03`).
+"""Task 018: both entrypoints and their HTTP sidecars (`NFR-03`).
 
 The MCP half calls the route function directly: no session, no database, no HTTP.
 The bot half fakes every collaborator of `amain()` except the dispatcher assembly,
@@ -18,13 +18,14 @@ from typing import Any, cast
 
 import pytest
 from aiogram import Dispatcher
-from aiohttp import ClientSession, web
+from aiohttp import ClientSession, hdrs, web
+from prometheus_client import CONTENT_TYPE_LATEST
 from psycopg.rows import dict_row
 from pydantic import ValidationError
 from starlette.requests import Request
 
 from notekeeper_bot import __main__ as bot_main
-from notekeeper_bot.config import BotSettings
+from notekeeper_bot.config import BotSettings, load_bot_settings
 from notekeeper_bot.observability import LOG_FORMAT
 from notekeeper_bot.telegram.handlers import BotDeps
 from notekeeper_bot.telegram.handlers import build_dispatcher as real_build_dispatcher
@@ -145,6 +146,8 @@ async def test_lifespan_publishes_and_clears_runtime(
         vault_root=tmp_path,
         db_dsn="postgresql://notekeeper:pw@127.0.0.1:5432/notekeeper",
         ai_embed_url="http://127.0.0.1:6970/v1/embeddings",
+        ai_embed_api_key="",
+        ai_embed_model="nomic-embed-text-v1.5",
         embed_timeout_sec=1.0,
         vault_git_sync_interval_sec=60,
         vault_wikilinks=False,
@@ -179,7 +182,7 @@ def _free_port() -> int:
 
 
 async def test_bot_health_handler_returns_ok() -> None:
-    response = await bot_main.HealthRunner(port=0)._handle(cast(web.Request, None))
+    response = await bot_main.HealthRunner(port=0)._handle_health(cast(web.Request, None))
     assert response.status == 200
     assert _body(response) == {"status": "ok", "service": "notekeeper_bot"}
 
@@ -189,12 +192,15 @@ async def test_bot_health_starts_and_stops_cleanly() -> None:
     runner = bot_main.HealthRunner(port=port)
     await runner.start()
     try:
-        async with (
-            ClientSession() as session,
-            session.get(f"http://127.0.0.1:{port}/health") as response,
-        ):
-            assert response.status == 200
-            assert await response.json() == {"status": "ok", "service": "notekeeper_bot"}
+        async with ClientSession() as session:
+            async with session.get(f"http://127.0.0.1:{port}/health") as response:
+                assert response.status == 200
+                assert await response.json() == {"status": "ok", "service": "notekeeper_bot"}
+            # The same port serves the scrape: there is no second metrics server.
+            async with session.get(f"http://127.0.0.1:{port}/metrics") as response:
+                assert response.status == 200
+                assert response.headers[hdrs.CONTENT_TYPE] == CONTENT_TYPE_LATEST
+                assert "notekeeper_bot_updates_total" in await response.text()
     finally:
         await runner.stop()
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
@@ -202,8 +208,8 @@ async def test_bot_health_starts_and_stops_cleanly() -> None:
         probe.bind(("127.0.0.1", port))  # `stop()` released the port
 
 
-def test_bot_health_port_is_8080() -> None:
-    assert bot_main.BOT_HEALTH_PORT == 8080
+def test_bot_http_port_is_8080() -> None:
+    assert bot_main.BOT_HTTP_PORT == 8080
 
 
 async def test_amain_fails_fast_without_token(
@@ -238,7 +244,7 @@ class _Wiring:
     dispatcher: Dispatcher | None = None
     port: int | None = None
     webhook_drop: bool | None = None
-    metrics_port: int | None = None
+    model_kwargs: dict[str, Any] = field(default_factory=dict)
     pool_kwargs: dict[str, Any] = field(default_factory=dict)
     events: list[str] = field(default_factory=list)
 
@@ -286,6 +292,7 @@ def _patch_amain(monkeypatch: pytest.MonkeyPatch) -> _Wiring:
 
     class _Model:
         def __init__(self, **kwargs: Any) -> None:
+            wiring.model_kwargs = dict(kwargs)
             events.append("model")
 
         async def close(self) -> None:
@@ -310,19 +317,6 @@ def _patch_amain(monkeypatch: pytest.MonkeyPatch) -> _Wiring:
         async def stop(self) -> None:
             events.append("health-stop")
 
-    class _Metrics:
-        """Never the real one: it would bind 9091 from inside a unit test."""
-
-        def __init__(self, port: int) -> None:
-            wiring.metrics_port = port
-            events.append("metrics")
-
-        def start(self) -> None:
-            events.append("metrics-start")
-
-        def stop(self) -> None:
-            events.append("metrics-stop")
-
     def _build(deps: BotDeps) -> Dispatcher:
         wiring.deps = deps
         wiring.dispatcher = real_build_dispatcher(deps)
@@ -340,7 +334,6 @@ def _patch_amain(monkeypatch: pytest.MonkeyPatch) -> _Wiring:
         "AsyncOpenAI": _Model,
         "Bot": _Bot,
         "HealthRunner": _Health,
-        "MetricsServer": _Metrics,
         "build_graph": lambda *args: "graph",
         "build_dispatcher": _build,
     }.items():
@@ -363,7 +356,7 @@ async def test_auth_middleware_applied_before_router(monkeypatch: pytest.MonkeyP
     deps = wiring.deps
     assert deps is not None
     assert deps.settings.tg_allowed_user_ids == [42]
-    assert wiring.port == bot_main.BOT_HEALTH_PORT
+    assert wiring.port == bot_main.BOT_HTTP_PORT
     pool_kwargs = wiring.pool_kwargs["kwargs"]
     assert pool_kwargs["autocommit"] is True
     assert pool_kwargs["prepare_threshold"] == 0
@@ -374,18 +367,31 @@ async def test_auth_middleware_applied_before_router(monkeypatch: pytest.MonkeyP
     assert "bridge-connect" in wiring.events
     assert wiring.webhook_drop is True  # else old messages replay in a burst
     assert wiring.events.index("health-start") < wiring.events.index("polling")
-    # The scrape port comes from settings, and it is up before anything that can fail
-    # after it: whatever happens next, `metrics-stop` must still run (outermost `finally`).
-    assert wiring.metrics_port == deps.settings.tg_metrics_port
-    assert wiring.events.index("metrics-start") < wiring.events.index("pool")
-    # Shutdown order: the probe goes first, the pool last, then the scrape port.
-    assert wiring.events[-5:] == [
-        "health-stop",
-        "bridge-close",
-        "model-close",
-        "pool-close",
-        "metrics-stop",
-    ]
+    # Shutdown order: the HTTP sidecar goes first, the pool last.
+    assert wiring.events[-4:] == ["health-stop", "bridge-close", "model-close", "pool-close"]
+
+
+async def test_amain_passes_the_llm_key_to_the_model(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`AI_API_KEY` empty = the `Bearer local` placeholder llama.cpp ignores; set = used."""
+    monkeypatch.chdir(tmp_path)  # the repo `.env` must not satisfy the required fields
+    monkeypatch.setenv("TG_BOT_TOKEN", "42:secret-token")  # keep `load_bot_settings` happy
+    monkeypatch.setenv("TG_ALLOWED_USER_IDS", "[42]")
+    monkeypatch.delenv("AI_API_KEY", raising=False)
+    wiring = _patch_amain(monkeypatch)
+    wiring.settings.ai_api_key = ""
+    await bot_main.amain()
+    assert wiring.model_kwargs["api_key"] == "local"
+
+    monkeypatch.setenv("AI_API_KEY", "sk-example-not-a-real-key")
+    settings = load_bot_settings()
+    assert settings.ai_api_key == "sk-example-not-a-real-key"  # env name, not field name
+    wiring = _patch_amain(monkeypatch)
+    wiring.settings.ai_api_key = settings.ai_api_key
+    await bot_main.amain()
+    assert wiring.model_kwargs["api_key"] == "sk-example-not-a-real-key"
+    assert wiring.model_kwargs["base_url"] == settings.ai_llm_url
 
 
 async def test_configure_logging_does_not_leak_secrets(
