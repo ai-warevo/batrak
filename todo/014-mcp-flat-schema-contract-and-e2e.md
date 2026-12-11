@@ -148,3 +148,69 @@ uv run pytest tests/mcp/test_014_e2e_http.py -v
 uv run pytest -m "not eval"
 ```
 When all of the above pass, **Phase 3 is complete** per `docs/ROADMAP.md`. Do not start Phase 4 until they do.
+
+## Result
+
+**Status:** DONE — no application source change was needed. `tests/mcp/test_014_schema_contract.py`
+(151 lines, 12 tests, no DB/network) and `tests/mcp/test_014_e2e_http.py` (351 lines, 10 DB-gated tests
+against a real `python -m notekeeper_mcp` subprocess). `src/notekeeper_mcp/server.py` is untouched at
+253 lines: the six schemas were already flat, so §C's "fix `server.py`" branch had nothing to fix.
+
+**Gate (all green; the last two with a live `pgvector/pgvector:pg17`):**
+```
+uv run ruff check . && uv run ruff format --check .   All checks passed! / 49 files already formatted
+uv run mypy src tests                                Success: no issues found in 42 source files
+uv run lint-imports                                  Contracts: 2 kept, 0 broken. (42 files, 91 deps)
+uv run pytest tests/mcp/test_014_schema_contract.py  12 passed
+NK_TEST_DB_DSN=... uv run pytest tests/mcp/test_014_e2e_http.py   10 passed (58 s)
+uv run pytest -m "not eval"                          216 passed, 59 skipped   (no NK_TEST_DB_DSN)
+NK_TEST_DB_DSN=... uv run pytest -m "not eval"       275 passed               (0 skipped)
+```
+
+**Decisions / deviations worth knowing:**
+* **No `pytest-timeout` dependency.** The guide's `pytest.mark.timeout(120)` needs a package this
+  project does not depend on and has no other use for. The real hang risks are bounded natively:
+  `session.call_tool(..., read_timeout_seconds=30)` per call, `_wait_for_port(timeout=60)` for startup,
+  and a deadline poll for indexing. The module docstring records the substitution.
+* **The embed stub must be a real socket server, and it is.** The embedding request is made by the
+  server *subprocess*, so the `httpx.MockTransport` used by 007/009 cannot reach it; the guide's
+  `_start_stub_embed_server` idea is implemented as a `ThreadingHTTPServer` on port 0 in a daemon
+  thread, answering every `POST /v1/embeddings` with fixed 768-d vectors, shut down in the fixture.
+* **`stdout=subprocess.PIPE` in the guide's fixture deadlocks.** Uvicorn logs every MCP request at
+  INFO; nobody drains the pipe, so the server freezes once the buffer fills mid-test. The subprocess
+  writes to `tmp_path/server.log`, and `_wait_for_port` prints its tail when startup fails.
+* `test_append_then_update_then_delete_round_trip` was strengthened: the guide's "absent from
+  `note_chunks`" is vacuous unless the note was indexed first, so the test waits for it to appear,
+  then asserts the on-disk text after append+update (`- UNO` present, `- one` gone), then deletes it and
+  asserts both the `.trash/` file and the index purge.
+* `test_tool_output_under_16kb` reads an oversized note back. The guide's five-call list would have
+  measured only short confirmation strings: `create_note` answers `Created <rel>` regardless of body
+  size, so `[TRUNCATED]` on `read_note` is what actually pins NFR-01.
+* `test_postgres_state_after_mutation` and the round trip poll with `_wait_for_index` instead of the
+  guide's fixed `asyncio.sleep(1.5)`: same coverage without a flake on a slow embed round trip.
+* **DB isolation comes from the product.** Each case gets a fresh temp vault; the server's startup
+  `reconcile_startup()` purges every indexed file that is not in *its* vault, so cases cannot see each
+  other's rows, and no `TRUNCATE` in the test is needed (which would also stomp on 006-009's fixtures).
+* Every e2e case asserts only over `X-Client` attribution, framing, `isError`, `.trash/`, commits and
+  the note index — never over RRF ranking, which is 008's job.
+* `_wait_for_index(..., timeout_sec=...)`: ruff's `ASYNC109` rejects a parameter literally named
+  `timeout` on an `async def`, and this poll loop is not an `asyncio.timeout` candidate.
+* **Task 013's documented deviation is closed.** Over real HTTP the commit subject is
+  `mcp(smlq_sfw): create FromSmlq.md` for `X-Client: smlq_sfw`, `mcp(notekeeper): create …` for
+  `notekeeper`, and `mcp(unknown): create …` with no header — the earlier `mcp(unknown)` was purely an
+  in-process client artifact, exactly as 013 claimed.
+
+**Mutation checks (each expected failure observed; sources restored and `cmp`-verified):**
+| Mutation | Caught by |
+| :--- | :--- |
+| `tags_csv: list[str] = []` | `test_parameters_are_stringly_typed_primitives` |
+| `limit: int \| None = 5` | `test_no_composition_keywords_anywhere` + `test_no_null_type` |
+| `update_section` heading gains a default | `test_required_parameters_match_contract` |
+| `client_id` ignores `X-Client` | `test_git_commit_history_matches_caller_identity` |
+| `read_note` returns the bare body | `test_read_note_over_http_returns_vault_note_frame` |
+| `_call` turns errors into success text | `test_error_result_is_flagged` + `test_path_escape_rejected_over_http` |
+| `NOTE_LIMIT` raised to 20,000 | `test_tool_output_under_16kb` |
+
+**Environment deviation:** this sandbox has no `docker compose` plugin (same as task 006), so the DB
+was a `pgvector/pgvector:pg17` container started with `docker run --network container:<self>` so that
+`127.0.0.1:5432` matches the documented `DB_DSN`. The container was removed after verification.
