@@ -54,10 +54,18 @@ class EmbeddingClient:
     async def _request(
         self, client: httpx.AsyncClient, texts: Sequence[str], prefix: str
     ) -> list[list[float]]:
-        response = await client.post(
-            self._embed_url,
-            json={"model": EMBED_MODEL, "input": [f"{prefix}{text}" for text in texts]},
-        )
+        try:
+            response = await client.post(
+                self._embed_url,
+                json={"model": EMBED_MODEL, "input": [f"{prefix}{text}" for text in texts]},
+            )
+        except httpx.HTTPError as exc:
+            # Server down, timeout or bad protocol: a `ToolError` like every other failed
+            # exchange. Callers key on it to skip one file and keep the service up.
+            detail = str(exc) or type(exc).__name__  # a read timeout has an empty message
+            raise ToolError(
+                f"Embedding request failed: {detail}", code=ToolErrorCode.UNEXPECTED
+            ) from exc
         if response.status_code != 200:
             raise ToolError(
                 f"Embedding request failed with HTTP {response.status_code}: "

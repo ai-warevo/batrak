@@ -79,6 +79,24 @@ async def test_non_200_raises_tool_error() -> None:
     assert "HTTP 500" in excinfo.value.message
 
 
+@pytest.mark.parametrize(
+    ("error", "detail"),
+    [
+        (httpx.ConnectError("connection refused"), "connection refused"),
+        (httpx.ReadTimeout(""), "ReadTimeout"),  # a real read timeout carries an empty message
+    ],
+)
+async def test_transport_failure_raises_tool_error(error: httpx.HTTPError, detail: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise error
+
+    with pytest.raises(ToolError, match="Embedding request failed") as excinfo:
+        await _client(httpx.MockTransport(handler)).embed_documents(["x"])
+
+    assert excinfo.value.message == f"Embedding request failed: {detail}"
+    assert excinfo.value.code == ToolErrorCode.UNEXPECTED
+
+
 async def test_length_mismatch_raises() -> None:
     transport = httpx.MockTransport(lambda request: _response(1))
     with pytest.raises(ToolError, match="length mismatch"):
