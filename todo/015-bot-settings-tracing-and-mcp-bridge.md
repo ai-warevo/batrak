@@ -188,3 +188,73 @@ uv run pytest tests/bot/test_015_bridge_tracing.py -v
 uv run pytest -m "not eval"
 ```
 `uv run lint-imports` must still print `Contracts: 2 kept, 0 broken` — this is the first Phase-4 task where a forbidden `notekeeper_mcp` import is tempting. It stays forbidden. The bot imports `psycopg` for its own tables only; `asyncpg` stays banned.
+
+## Result
+
+**Status:** DONE — `src/notekeeper_bot/config.py` (42 lines), `tracing.py` (148 lines),
+`mcp_bridge.py` (130 lines) and `tests/bot/test_015_bridge_tracing.py` (380 lines, 17 tests: 11
+bridge/config cases with no network, 6 DB-gated `llm_traces` cases). `lint-imports` still prints
+`Contracts: 2 kept, 0 broken`: nothing here imports `notekeeper_mcp`, `asyncpg`, `pgvector` or `httpx`.
+
+**Gate (all green; the DB-gated ones with a live `pgvector/pgvector:pg17`):**
+```
+uv run ruff check . && uv run ruff format --check .   All checks passed! / 53 files already formatted
+uv run mypy src tests                                Success: no issues found in 46 source files
+uv run lint-imports                                  Contracts: 2 kept, 0 broken.
+uv run pytest tests/bot/test_015_bridge_tracing.py   11 passed, 6 skipped   (no NK_TEST_DB_DSN)
+NK_TEST_DB_DSN=... pytest tests/bot/test_015...      17 passed
+uv run pytest -m "not eval"                          227 passed, 65 skipped
+NK_TEST_DB_DSN=... uv run pytest -m "not eval"       292 passed
+```
+
+**Decisions / deviations worth knowing:**
+* **Bug found in the guide's `TraceStore.open()` (fixed at the root).** The documented shared pool is
+  built with `prepare_threshold=0` (required by `AsyncPostgresSaver`), so every statement is prepared —
+  and `conn.execute(TRACE_DDL)` fails with `psycopg.errors.SyntaxError: cannot insert multiple commands
+  into a prepared statement`, because `TRACE_DDL` holds the `CREATE TABLE` **and** the `CREATE INDEX`
+  from `docs/DATABASE.md` §2. Fixed with `prepare=False` on that one call (simple query protocol),
+  keeping the documented DDL verbatim; a regression mutation re-enables `prepare=True` and the test
+  catches it.
+* `BotSettings` keeps its two required fields defaultless, so mypy's `call-arg` cannot know
+  `pydantic-settings` fills them from the env. `load_bot_settings()` carries one documented
+  `# type: ignore[call-arg]`; the tests pass `_env_file=None` (same pattern as task 006) so the repo's
+  real `.env` cannot mask a missing token.
+* `stats()` casts rows to `dict[str, Any]`: the pool supplies `row_factory=dict_row`, which psycopg's
+  static types cannot see through the pool's generic cursor. One helper in the tests does the same.
+* `stats()` aggregates with SQL but **counts tool calls from a second query over the same
+  `ORDER BY id` window**, because `tool_calls` is a flat `TEXT` column (`"a,b"`) and there is no
+  array to unnest. `ORDER BY id` is the tie-breaker: `created_at` can repeat within a millisecond.
+  `COALESCE(avg(...), 0)` is what makes an empty window report `0.0` instead of `NULL` (test 12).
+* `record()` catches `Exception` (never `BaseException`), logs a WARNING with the `trace_id` and no
+  `exc_info` text beyond it: a downed database must not fail a user's turn, and the DSN must not reach
+  the logs (`AGENTS.md` §3).
+* The bridge caches the OpenAI `tools` array after the first `list_tools()` and returns the *same*
+  objects; `openai_tool()` passes `tool.input_schema` through by reference, never copying or annotating
+  it, so the `llama.cpp` KV-cache prefix stays byte-identical between turns.
+* `_recovering()` reconnects and retries **once**, then raises `McpBridgeError(UNAVAILABLE)` with
+  `from None`. The chained transport error can carry the MCP URL's userinfo, and this exception is what
+  reaches a Telegram handler; the failure is logged without `exc_info` for the same reason.
+* A tool-level failure is a normal string (`"ERROR: ..."`), never an exception, so the model sees it and
+  can retry. Truncation is a hard slice at `max_output_chars` plus `"\n[…truncated]"` — the marker is
+  appended after the cap, exactly as the guide specifies.
+* `httpx2` (not `httpx`) throughout: mcp 2.3 and openai 3.66 share `httpx2`, and mixing the two would
+  create two transport stacks.
+* `TraceStore` never owns the pool; `open()`, `record()` and `stats()` borrow connections and the
+  entrypoint (task 018) closes it.
+
+**Mutation checks (each expected failure observed with `-k`; sources restored and `cmp`-verified):**
+| Mutation | Caught by |
+| :--- | :--- |
+| `openai_tool` rewrites `parameters` | `test_bridge_schema_adapter_is_passthrough` |
+| schema cache disabled | `test_schema_cache_is_stable_across_calls` |
+| `is_error` ignored | `test_call_returns_error_text_when_is_error` |
+| truncation removed | `test_call_truncates_over_16000_chars` |
+| error message interpolates the URL | `test_error_message_has_no_url_secrets` |
+| retry removed | `test_call_retries_once_then_raises` |
+| `tool_calls` counted without splitting | `test_stats_tool_call_counts` |
+| `record()` stops guarding exceptions | `test_trace_failure_does_not_raise` |
+| multi-statement DDL prepared again | `test_trace_table_created` |
+
+**Environment deviation:** no `docker compose` plugin in this sandbox (as in 006/014), so the database was
+a `pgvector/pgvector:pg17` container started with `docker run --network container:<self>`; removed after
+verification.
