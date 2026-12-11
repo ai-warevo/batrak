@@ -1,0 +1,42 @@
+# PR gate: the AGENTS.md §4 checks against a throwaway Postgres, plus a real compose
+# smoke of the two images. The logic lives in ai-warevo/.github; this file only passes
+# inputs. No `paths:` filter: every diff (docs, migrations, workflows) passes the gate.
+name: on_pr__main
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: on_pr__main-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-python:
+    uses: ai-warevo/.github/.github/workflows/reusable__common__check_python.yml@main
+    with:
+      lint_cmd: make lint
+      test_cmd: make test-live
+      with_postgres: true
+
+  smoke-compose:
+    uses: ai-warevo/.github/.github/workflows/reusable__common__smoke_compose.yml@main
+    with:
+      up_services: postgres notekeeper-mcp
+      # compose interpolates `${TG_BOT_TOKEN:?}` for the whole file even when the bot
+      # service is not started; use the .env.example placeholders (test_019 checks the shape).
+      compose_env: |
+        TG_BOT_TOKEN=1234567890:AAF_replace_with_botfather_token
+        TG_ALLOWED_USER_IDS=123456789
+        VAULT_HOST_PATH=./tmp/ci-vault
+      # The bind mount must be writable by the image's uid 10001. `chmod` is enough for
+      # the non-root runner user; `chown` would need root (sudo on hosted runners only).
+      pre_cmd: mkdir -p tmp/ci-vault && chmod 0777 tmp/ci-vault
+      # The vault stays empty: CI has no llama.cpp, so an indexed note would fail embedding.
+      ready_urls: http://127.0.0.1:4242/health
+      # In-process registry check: no DB and no network, same call as test_014.
+      verify_cmd: |
+        docker compose exec -T notekeeper-mcp python -c "import asyncio, notekeeper_mcp.server as s; names = sorted(t.name for t in asyncio.run(s.mcp.list_tools())); print(names); assert names == ['append_to_note', 'create_note', 'delete_note', 'read_note', 'search_vault', 'update_section']"

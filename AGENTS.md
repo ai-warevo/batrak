@@ -38,6 +38,8 @@ Before considering any phase complete, run and pass all four checks:
 3. `uv run lint-imports`
 4. `uv run pytest -m "not eval"`
 
+CI runs this gate through the root `Makefile` on every PR and push to `main` (`make lint`, `make test-live`); `make test-live` exits non-zero when `NK_TEST_DB_DSN` is unset, so never turn a red CI green by re-enabling DB skips.
+
 ## 5. Property Tests for Pure Code
 Every pure function in `notekeeper_core` that parses, validates, or rewrites text or paths
 (`resolve_vault_path`, `chunk_markdown`, `iter_heading_lines`, `extract_section`,

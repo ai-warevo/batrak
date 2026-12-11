@@ -32,3 +32,11 @@ Design and build an autonomous, Python-based AI knowledge manager split into two
 * [docs/ROADMAP.md](docs/ROADMAP.md) — Phased implementation plan with acceptance criteria.
 * [docs/TEST_SCENARIOS.md](docs/TEST_SCENARIOS.md) — End-to-end user journeys (UC-01…UC-05) mapped to concrete acceptance and live eval tests.
 * [examples/vault/](examples/vault/) — Sanitized fictional PARA vault (relative Markdown links, wikilinks off): the format contract for the indexer, the core tests and the Evals.
+
+## CI / Verification
+The `AGENTS.md §4` gate is defined once in the [Makefile](Makefile) and enforced by GitHub Actions on every PR and push to `main` (`check-python` and `smoke-compose`; logic in `ai-warevo/.github`, this repo only passes inputs).
+
+* `make ci-fast` — ruff, mypy, import-linter, the 300-line cap and the test suite; DB-backed tests skip offline.
+* `make ci-deep` — the same against a live database; this is what CI runs. Needs `docker compose up -d postgres` and `export NK_TEST_DB_DSN=postgresql://notekeeper:notekeeper_secret_change_me@127.0.0.1:5432/notekeeper`. `make test-live` exits non-zero when the variable is unset, so a missing database can never look like a green suite.
+* `make smoke && make smoke-down` — what `smoke-compose` runs: build both images, start `postgres` + `notekeeper-mcp` on an empty vault, wait for `GET /health` = 200 on `:4242`, then list the six registered MCP tools.
+* Evals (`uv run pytest -m eval`) stay local: they need live llama.cpp on `:6969`/`:6970`.

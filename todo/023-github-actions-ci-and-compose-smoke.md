@@ -440,3 +440,61 @@ Identical to the PR file except: `on: { push: { branches: [main] } }` and
 * **`uv sync --frozen` vs a stale `uv.lock`** — an honest, actionable error; resolve with `uv lock` in the PR.
 * **`@main` refs to the catalog** are the org convention (OVERVIEW "Permissions and supply chain"); `batrak`
   may pin reviewed SHAs later — one line per `uses:`.
+
+## Result
+
+Implemented 2026-12-11 on top of `ba55c28` (022). Everything in "Files to Create / Modify" exists; the GitHub-side
+half of the Definition of Done is **not** done (see "Open" below) because this session had no working `git` over SSH.
+
+* **Catalog `ai-warevo/.github`** — local branch `feat/python-ci` (never `main`, per its `AGENTS.md`):
+  `reusable__common__check_python.yml`, `reusable__common__smoke_compose.yml`, both registered in `.github/OVERVIEW.md`.
+* **`batrak`** — `Makefile`, `.github/workflows/on_pr__main.yml`, `.github/workflows/on_push__main.yml`, README
+  `## CI / Verification`, one line under `AGENTS.md §4`, `tmp/` in `.gitignore`.
+  `tests/mcp/test_019_compose_contract.py::test_no_secrets_committed_in_compose` now scans the two workflow files too:
+  they carry the same bot-token placeholder as compose, and a pasted real token must fail the gate.
+
+### Where the implementation differs from the plan (each backed by a measurement)
+
+| Plan | Shipped | Evidence |
+| :--- | :--- | :--- |
+| "the runner image ships uv", fallback `pip install uv` | Same fallback, hardened: `pip install --user --break-system-packages uv` + `~/.local/bin` through `$GITHUB_PATH` | `actions/runner-images` `Ubuntu2604-Readme.md` (image 20261129.15.1) lists Docker Compose 5.1.3, make, curl and **no `uv`**, so the fallback is the common path. `--break-system-packages` is accepted by any pip ≥ 23 and is what a PEP 668-managed interpreter demands; `$GITHUB_PATH` does not assume `~/.local/bin` is already on `PATH` |
+| `pg_isready -U … -d …`, loop only | `pg_isready -h 127.0.0.1 …`, plus one re-check after the loop, plus a `Stop Postgres` step | Measured on `pgvector/pgvector:pg17`: the unix-socket probe says "ready" at +614 ms (the init's temporary server) and is *not* ready again at +754 ms; TCP answers only at +863 ms. The plan's loop could exit in the false-ready window and the suite would start during the restart |
+| `pre_cmd: … && chown 10001 tmp/ci-vault` | `… && chmod 0777 tmp/ci-vault` | Hosted runners run as the non-root `runner` user; `chown` to another uid needs root (reproduced here: `Operation not permitted`, `chmod` exits 0). Same effect on a native filesystem, no `sudo` dependency |
+| `verify_cmd` prints the six tool names | Prints **and asserts** them | A mismatch exits 1 (checked against a deliberately wrong list); a print-only step has no failure mode |
+| `${{ inputs.compose_env }}` / `${{ inputs.ready_urls }}` inlined into `run:` | Passed through `env:`; blank lines dropped before `$GITHUB_ENV` | Values are data: inlined, bash expands `$`/quotes in them and a stray empty line is an invalid `$GITHUB_ENV` record |
+| uv cache keyed by `hashFiles('uv.lock')` | + `restore-keys: uv-<os>-` | uv's cache is content-addressed, so a lock bump reuses everything that did not change |
+| — | — | As planned: no `ci-coverage`/`build-release` (no `pytest-cov`, no artifacts), callers use `@main` (the end state; point them at `ai-vibeqodez/.github@feat/python-ci` only to iterate before the catalog PR merges). Catalog `CHANGELOG.md` untouched: its `AGENTS.md` says the release workflow generates it from commit subjects, and the last CI commits (`431aafc`, `1a5c5d3`) did not touch it |
+
+### Verified in this session
+
+| Check | Result |
+| :--- | :--- |
+| `actionlint` 1.7.12, both `batrak` callers | clean |
+| `actionlint`, the two reusables | only `label "ubuntu-26.04" is unknown` — the linter's built-in label list predates the image; the label is valid (`runner-images` README) and every existing catalog reusable gets the same finding |
+| Caller inputs vs. the reusables' `workflow_call` contracts; `yaml.safe_load` (4 files); `bash -n` on every `run:` | all valid |
+| `make ci-fast` | exit 0 — ruff "All checks passed!", ruff format 93 files, mypy 66 files, lint-imports 2 kept, `loc` (max 293 lines); **371 passed, 66 skipped, 20 deselected** |
+| `make ci-deep` (throwaway `pgvector/pgvector:pg17` started exactly as the reusable does) | exit 0 — **437 passed, 20 deselected**, 0 skipped |
+| `make test-live` without `NK_TEST_DB_DSN` | exit 2, `NK_TEST_DB_DSN is required …` |
+| `make loc` guard | a 301-line file → `over 300 lines: …`, exit 1; 300 lines → exit 0 |
+| `docker compose config` (CI env, no `.env`) | exit 0; without the two bot placeholders it fails on `${TG_BOT_TOKEN:?}` / `${TG_ALLOWED_USER_IDS:?}` |
+| `make smoke` (Compose v5.8.1) | both images built; postgres `Started → Healthy`, mcp `Started` |
+| "Wait for endpoints" loop, verbatim | `ok: http://…:4242/health` after 3 s; body `{"status":"ok","service":"notekeeper_mcp"}`, HTTP 200; compose postgres holds `indexed_files,note_chunks`, so the 200 is a real DB probe; 0 embedding calls in the log |
+| "Verify", verbatim | `['append_to_note', 'create_note', 'delete_note', 'read_note', 'search_vault', 'update_section']`, exit 0 |
+| `make smoke-down` | exit 0; 0 containers / volumes / networks left |
+
+Sandbox substitution, stated plainly: this Docker Desktop squashes every bind mount to `root:root 0755` inside
+containers, so uid 10001 could not write to *any* host directory and the first `make smoke` crash-looped on
+`git init failed: /vault/.git: Permission denied`. The passing run mounted a tmpfs volume owned by `10001` in place of
+the bind mount (an override file kept in `/tmp`, nothing in the repo). `pre_cmd` itself ran verbatim (exit 0). The one
+thing not exercised on native Linux is therefore "a `0777` host directory is writable by uid 10001 through a bind
+mount" — plain POSIX DAC, and the same contract `docker-compose.yml` already documents for the production vault.
+
+### Open (needs push/PR access and the maintainer's merge)
+
+1. Push `ai-warevo/.github` `feat/python-ci` to the `dshagent` fork and open the catalog PR — **first**: `batrak`'s
+   callers reference `ai-warevo/.github@main`, which does not hold the two reusables until that PR merges.
+2. Push `batrak` `main` (16 commits as of this result, unpushed) and confirm both checks are green: the
+   `check-python` pytest line must read `437 passed, 20 deselected` (no `skipped`), and `smoke-compose` must log both
+   images built, `ok: …/health` and the six names.
+3. Branch protection on `main`: the required checks are named **`check-python / Lint & Test`** and
+   **`smoke-compose / Compose smoke`** (GitHub prefixes the reusable job's `name` with the caller's job id).

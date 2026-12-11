@@ -76,6 +76,9 @@ data/
 # points outside the repo, but `docker compose up` with no override creates ./vault).
 /vault/
 
+# CI scratch: the smoke job's vault mount `./tmp/ci-vault` (also in .dockerignore)
+tmp/
+
 # Python / uv
 .venv/
 __pycache__/

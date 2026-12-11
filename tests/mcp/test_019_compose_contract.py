@@ -14,6 +14,8 @@ MCP_IMAGE = ROOT / "Dockerfile.mcp"
 BOT_IMAGE = ROOT / "Dockerfile.bot"
 IGNORE_FILE = ROOT / ".dockerignore"
 ENV_EXAMPLE = ROOT / ".env.example"
+# The CI callers carry the same bot-token placeholder compose does (task 023).
+WORKFLOWS = tuple(sorted((ROOT / ".github" / "workflows").glob("*.yml")))
 
 TOKEN_SHAPE = re.compile(r"\b\d{6,}:[A-Za-z0-9_-]{30,}\b")
 PLACEHOLDER_TOKEN = "1234567890:AAF_replace_with_botfather_token"
@@ -61,7 +63,7 @@ def test_bot_mcp_url_points_at_service_name() -> None:
 
 
 def test_no_secrets_committed_in_compose() -> None:
-    for path in (COMPOSE, ENV_EXAMPLE):
+    for path in (COMPOSE, ENV_EXAMPLE, *WORKFLOWS):
         for lineno, line in enumerate(_text(path).splitlines(), 1):
             for match in TOKEN_SHAPE.finditer(line):
                 assert match.group() == PLACEHOLDER_TOKEN, f"{path.name}:{lineno} holds a token"

@@ -144,6 +144,10 @@ seeds. No real personal content, attachments, binaries, or `Scripts/` ever go th
 Landable any time after `019` — it gates future work, so earlier is better. It runs whatever tests exist at
 merge time, so it does not wait for `021`/`022`.
 
+**Status of 023:** implemented and verified locally (its `## Result` has the numbers). The row stays unchecked
+until the GitHub-side Definition of Done is met — catalog PR merged, `batrak` checks green, branch protection
+set — which needs push/PR access the implementing session did not have.
+
 ## Cross-cutting rules that every task encodes
 
 * **Layer isolation** — `notekeeper_core`: pydantic + stdlib only. `notekeeper_mcp` and
