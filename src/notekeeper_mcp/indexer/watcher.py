@@ -77,6 +77,8 @@ class ScanReport:
     reindexed: int
     unchanged: int
     purged: int
+    # Notes the embedding server refused: skipped, absent from search, next pass retries.
+    failed: int = 0
 
 
 class VaultIndexer:
@@ -151,6 +153,7 @@ class VaultIndexer:
 
         reindexed = 0
         unchanged = 0
+        failed = 0
         for rel, sha in on_disk.items():
             if indexed.get(rel) == sha:
                 unchanged += 1
@@ -158,10 +161,14 @@ class VaultIndexer:
             try:
                 reindexed += int(await self.reindex_file(self._vault_root / rel, trigger="startup"))
             except ToolError:
-                continue  # one unreachable file must not abort the scan
+                failed += 1  # one unreachable file must not abort the scan
 
         return ScanReport(
-            scanned=len(on_disk), reindexed=reindexed, unchanged=unchanged, purged=purged
+            scanned=len(on_disk),
+            reindexed=reindexed,
+            unchanged=unchanged,
+            purged=purged,
+            failed=failed,
         )
 
 

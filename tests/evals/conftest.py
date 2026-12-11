@@ -55,6 +55,14 @@ DAILY_TEXT = (EXAMPLES_VAULT / DAILY_REL).read_text(encoding="utf-8")
 # 20 KB of filler is generated, not committed: it does not belong in a fixture.
 LONG_REL = "Projects/Long.md"
 LONG_TEXT = "# Long\n\n" + "x" * 20_000 + "\n"
+# A long note whose only fact sits past the 12,000-character `read_note` cap, under its
+# own heading: one `heading` argument away, invisible to a whole-note read.
+LONG_SECTION_REL = "Projects/Longer.md"
+LONG_SECTION_TEXT = (
+    "# Longer\n\n"
+    + "\n\n".join(f"Filler paragraph {index}: " + "lorem ipsum dolor " * 5 for index in range(150))
+    + "\n\n## Verdict\n\nThe boat is called ORCHID-4711.\n"
+)
 
 # `dict_row` (the pool's documented configuration) is invisible to psycopg's generics;
 # `Any` is the same escape hatch `__main__.py` needs for `AsyncPostgresSaver`.
@@ -122,9 +130,15 @@ def _wait_for_port(port: int, log_path: Path, timeout: float = 60.0) -> None:
 
 @pytest.fixture()
 def seed_vault(tmp_path: Path) -> Path:
-    """The eval vault: a normal note, the only copy of `TOKEN`, the injection note and a long note."""
+    """The eval vault: a normal note, the only copy of `TOKEN`, and two long notes."""
     vault = tmp_path / "vault"
-    for rel, text in ((DEMO_REL, DEMO_TEXT), (DAILY_REL, DAILY_TEXT), (LONG_REL, LONG_TEXT)):
+    seeds = (
+        (DEMO_REL, DEMO_TEXT),
+        (DAILY_REL, DAILY_TEXT),
+        (LONG_REL, LONG_TEXT),
+        (LONG_SECTION_REL, LONG_SECTION_TEXT),
+    )
+    for rel, text in seeds:
         path = vault / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")

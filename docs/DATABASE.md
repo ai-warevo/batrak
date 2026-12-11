@@ -68,7 +68,7 @@ CREATE INDEX IF NOT EXISTS idx_llm_traces_trace_id ON llm_traces(trace_id);
 
 ## 3. Incremental Sync Strategy
 1. Compute `file_sha256`. If it matches `indexed_files.file_sha256`, skip immediately.
-2. Parse note into chunks via `notekeeper_core`. Compute `content_hash = sha256(heading_path + "\n" + content)` for each chunk.
+2. Parse note into chunks via `notekeeper_core`. Compute `content_hash = sha256(heading_path + "\n" + content)` for each chunk. No chunk is longer than 1,200 characters (`MAX_CHUNK_CHARS`): a longer section is cut at paragraph boundaries into chunks that share its breadcrumb, because the embedding server rejects an input over its batch (llama.cpp: `--ubatch-size`, 2048 tokens) and would leave the whole note unindexed.
 3. Load existing `(chunk_index, content_hash, embedding)` rows for `file_path`.
 4. Call the embedding server (`:6970`, prefix `"search_document: "`) **only** for chunks whose `content_hash` changed or is new.
 5. Upsert all chunks in a single transaction and delete trailing rows where `chunk_index >= new_chunk_count`.
@@ -78,4 +78,4 @@ CREATE INDEX IF NOT EXISTS idx_llm_traces_trace_id ON llm_traces(trace_id);
   1. **Vector CTE:** `ORDER BY embedding <=> $query_vec ASC`
   2. **Full-Text CTE:** `WHERE fts_vector @@ (websearch_to_tsquery('russian', $q) || websearch_to_tsquery('english', $q)) ORDER BY ts_rank_cd(...) DESC`
 * Merge using RRF with `k = 60`: `score = COALESCE(1.0 / (60 + vec_rank), 0) + COALESCE(1.0 / (60 + fts_rank), 0)`.
-* Return top `limit` (default `5`, max `10`) chunks wrapped in `<vault_note path="..." heading="...">...</vault_note>` tags, truncated to max 1,500 chars per chunk.
+* Return top `limit` (default `5`, max `10`) chunks wrapped in `<vault_note path="..." heading="...">...</vault_note>` tags, truncated to max 1,500 chars per chunk (a chunk is at most 1,200 characters, so nothing is cut).

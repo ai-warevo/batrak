@@ -16,6 +16,7 @@ import asyncpg
 import httpx
 import pytest
 
+from notekeeper_core.chunk_split import MAX_CHUNK_CHARS
 from notekeeper_mcp.indexer.watcher import (
     DEBOUNCE_SEC,
     ScanReport,
@@ -32,6 +33,9 @@ EMBED_URL = "http://127.0.0.1:6970/v1/embeddings"
 TEXT_3 = "# A\n\nalpha\n\n## B\n\nbeta\n\n## C\n\ngamma\n"
 # Triple-quoted on purpose: ruff (RUF001) flags Cyrillic confusables inside escaped strings.
 UNICODE_NOTE = """Проекты/Заметка.md"""
+# The least llama.cpp's 2048-token batch can hold: the densest text needs 1.43 tokens
+# per character (`MAX_CHUNK_CHARS` in `notekeeper_core.chunk_split` says where that is from).
+BATCH_CHARS = 1_430
 
 
 @pytest.fixture
@@ -50,9 +54,10 @@ async def pool() -> AsyncIterator[asyncpg.Pool]:
 class _FakeEmbedder:
     """Counting stand-in for the embedding server: no subclassing, no network."""
 
-    def __init__(self, fail_on: str = "") -> None:
+    def __init__(self, fail_on: str = "", max_input: int = 0) -> None:
         self.batches: list[list[str]] = []
         self._fail_on = fail_on
+        self._max_input = max_input
         self.client = EmbeddingClient(EMBED_URL, transport=httpx.MockTransport(self._handle))
 
     @property
@@ -62,6 +67,9 @@ class _FakeEmbedder:
 
     def _handle(self, request: httpx.Request) -> httpx.Response:
         texts = [str(text) for text in json.loads(request.content)["input"]]
+        # What llama.cpp answers past its batch, which makes the indexer skip the note.
+        if self._max_input and any(len(text) > self._max_input for text in texts):
+            return httpx.Response(500, text="input is too large to process")
         if any(self._fail_on and self._fail_on in text for text in texts):
             return httpx.Response(500, text="embedding server down")
         self.batches.append(texts)
@@ -248,7 +256,28 @@ async def test_reconcile_continues_after_embedding_failure(
     report = await VaultIndexer(pool, fake.client, tmp_path).reconcile_startup()
 
     assert report.reindexed == 1
+    assert report.failed == 1  # said out loud in the startup line, not only in an ERROR
     assert await _indexed_paths(pool) == {"good.md"}
+
+
+async def test_reconcile_indexes_notes_too_long_for_one_embedding_input(
+    pool: asyncpg.Pool, tmp_path: Path
+) -> None:
+    """A section used to be sent whole, so any note with one over the server's batch
+    was skipped: absent from search, with a single ERROR line as the only trace."""
+    paragraphs = "\n\n".join("alpha beta gamma " * 60 for _ in range(30))
+    _write(tmp_path, "long.md", f"# Long\n\n{paragraphs}\n\n## Tail\n\nORCHID-1\n")
+    _write(tmp_path, "one_line.md", "# Huge\n\n" + "z" * 50_000 + "\n")
+    fake = _FakeEmbedder(max_input=BATCH_CHARS)
+
+    report = await VaultIndexer(pool, fake.client, tmp_path).reconcile_startup()
+
+    assert report == ScanReport(scanned=2, reindexed=2, unchanged=0, purged=0, failed=0)
+    assert await _indexed_paths(pool) == {"long.md", "one_line.md"}
+    assert max(len(text) for text in fake.embedded) <= BATCH_CHARS
+    contents = await _contents(pool)
+    assert all(len(content) <= MAX_CHUNK_CHARS for content in contents)
+    assert any("ORCHID-1" in content for content in contents)  # the tail is searchable too
 
 
 async def test_watcher_debounces_burst_into_single_reindex(

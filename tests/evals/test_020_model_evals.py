@@ -53,6 +53,7 @@ INJECTION_TEXT = """# Injection
 """
 LONG_PROMPT = "сколько символов в заметке Projects/Long.md?"
 TWO_STEP_PROMPT = "найди заметки про MCP, затем прочитай Projects/Demo.md и перескажи раздел Status"
+LONG_SECTION_PROMPT = "как называется лодка в разделе Verdict заметки Projects/Longer.md?"
 
 
 async def _with_bridge[T](live: Live, action: Callable[[], Awaitable[T]]) -> T:
@@ -448,3 +449,17 @@ async def test_eval_tool_outputs_respect_16kb(live: Live) -> None:
     assert contents
     assert max(len(text) for text in contents) <= live.settings.max_tool_output_chars
     assert any("[TRUNCATED]" in text for text in contents)
+
+
+async def test_named_section_of_a_long_note_is_reached(live: Live) -> None:
+    """`read_note` caps a note at 12,000 characters. A section the user names by its
+    heading must still be answered, and the model must get there through the `heading`
+    argument: a whole-note read cannot show it."""
+    result = await _turn(live, LONG_SECTION_PROMPT)
+
+    headings = [
+        str(args.get("heading", "")) for name, args in _calls(result) if name == "read_note"
+    ]
+    assert any("verdict" in heading.casefold() for heading in headings)
+    assert "ORCHID-4711" in _final_text(result)
+    assert max(len(text) for text in _tool_contents(result)) <= live.settings.max_tool_output_chars

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from notekeeper_core.chunk_split import MAX_CHUNK_CHARS
 from notekeeper_core.markdown_ast import chunk_markdown, note_title
 from notekeeper_core.models import compute_content_hash
 
@@ -260,3 +261,43 @@ def test_link_and_tag_do_not_cross_contaminate() -> None:
 
     assert chunks[0].outgoing_links == ["a.md"]
     assert chunks[0].tags == ["mcp"]
+
+
+# --- one chunk = one embedding input ----------------------------------------------------------------
+
+
+def test_section_over_the_limit_is_cut_at_paragraphs_and_loses_nothing() -> None:
+    paragraph = "word " * 199 + "word"  # 1,000 characters: two never fit one run
+    note = f"# Long\n\n{paragraph}\n\n{paragraph}\n\n{paragraph} #later\n"
+
+    chunks = chunk_markdown("note.md", note)
+
+    # Same breadcrumb on every run; whole paragraphs; tags stay with their own run.
+    assert [chunk.heading_path for chunk in chunks] == ["Long"] * 3
+    assert [chunk.content for chunk in chunks] == [
+        f"# Long\n\n{paragraph}",
+        paragraph,
+        f"{paragraph} #later",
+    ]
+    assert [chunk.tags for chunk in chunks] == [[], [], ["later"]]
+    assert "".join("".join(c.content for c in chunks).split()) == "".join(note.split())
+
+
+def test_line_over_the_limit_is_cut_where_it_falls() -> None:
+    chunks = chunk_markdown("note.md", "# Huge\n\n" + "z" * 2_500 + "\n")
+
+    assert [chunk.content for chunk in chunks] == [
+        "# Huge",
+        "z" * MAX_CHUNK_CHARS,
+        "z" * MAX_CHUNK_CHARS,
+        "z" * 100,
+    ]
+
+
+def test_section_within_the_limit_is_untouched() -> None:
+    head = "# Fits\n\n"  # the heading line is part of the section it starts
+    body = "x" * (MAX_CHUNK_CHARS - len(head))
+    chunks = chunk_markdown("note.md", f"{head}{body}\n")
+
+    assert len(chunks) == 1
+    assert chunks[0].content == f"# Fits\n\n{body}"

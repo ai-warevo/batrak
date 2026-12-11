@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote
 
+from notekeeper_core.chunk_split import MAX_CHUNK_CHARS, split_section
 from notekeeper_core.models import NoteChunk
 from notekeeper_core.path_jail import MD_SUFFIX
 
@@ -89,11 +90,15 @@ def note_title(file_path: str) -> str:
     return Path(file_path).stem
 
 
-def chunk_markdown(file_path: str, text: str, *, wikilinks: bool = True) -> list[NoteChunk]:
+def chunk_markdown(
+    file_path: str, text: str, *, wikilinks: bool = True, max_chars: int = MAX_CHUNK_CHARS
+) -> list[NoteChunk]:
     """Split a note into H1-H3 sections with breadcrumbs, tags and links.
 
     Markdown links are always extracted, resolved to vault-relative `.md` paths;
-    `[[wikilinks]]` (bare note names) only when `wikilinks` is True.
+    `[[wikilinks]]` (bare note names) only when `wikilinks` is True. A section longer
+    than `max_chars` yields several chunks that share its breadcrumb, so every chunk
+    fits one embedding input (`chunk_split`).
     """
     lines = normalise_lines(text)
     frontmatter, body = _split_frontmatter(lines)
@@ -135,21 +140,36 @@ def chunk_markdown(file_path: str, text: str, *, wikilinks: bool = True) -> list
 
     chunks: list[NoteChunk] = []
     for section in sections:
-        content = _render(section.lines)
-        if not content:
-            continue
-        inline_tags, links = _extract(section.scan_lines, file_path, wikilinks=wikilinks)
-        chunks.append(
-            NoteChunk(
-                file_path=file_path,
-                heading_path=section.heading_path,
-                chunk_index=len(chunks),
-                content=content,
-                tags=_dedupe([*file_tags, *inline_tags]),
-                outgoing_links=links,
+        scannable = _scannable(section.lines, section.scan_lines)
+        for run in split_section(section.lines, scannable, max_chars):
+            content = _render([text for text, _ in run])
+            if not content:
+                continue
+            inline_tags, links = _extract(
+                [text for text, ok in run if ok], file_path, wikilinks=wikilinks
             )
-        )
+            chunks.append(
+                NoteChunk(
+                    file_path=file_path,
+                    heading_path=section.heading_path,
+                    chunk_index=len(chunks),
+                    content=content,
+                    tags=_dedupe([*file_tags, *inline_tags]),
+                    outgoing_links=links,
+                )
+            )
     return chunks
+
+
+def _scannable(lines: list[str], scan_lines: list[str]) -> list[bool]:
+    """Flag the lines the tag and link reader may see: `scan_lines` is a subsequence."""
+    flags = [False] * len(lines)
+    position = 0
+    for index, line in enumerate(lines):
+        if position < len(scan_lines) and line == scan_lines[position]:
+            flags[index] = True
+            position += 1
+    return flags
 
 
 def _has_content(section: _Section) -> bool:

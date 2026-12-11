@@ -7,6 +7,7 @@ exercised; only Postgres, git and the vault watcher are stubbed out.
 
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -16,6 +17,8 @@ from typing import Any, cast
 
 import httpx
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult, TextContent
 
@@ -23,7 +26,7 @@ from mcp import Client
 from notekeeper_core.markdown_ast import chunk_markdown
 from notekeeper_core.models import SearchHit
 from notekeeper_mcp import server as server_module
-from notekeeper_mcp.formatting import NOTE_LIMIT, client_id, frame_vault_note
+from notekeeper_mcp.formatting import NOTE_LIMIT, _escape, client_id, frame_vault_note
 from notekeeper_mcp.indexer.watcher import VaultIndexer
 from notekeeper_mcp.server import AppContext, create_server
 from notekeeper_mcp.storage.embedder import EmbeddingClient
@@ -317,6 +320,43 @@ def test_frame_never_exceeds_16kb() -> None:
 
     assert len(framed) <= 16_000
     assert "[TRUNCATED]" in framed
+
+
+async def test_read_note_reaches_a_section_past_the_cap(harness: _Harness) -> None:
+    """A long note is not a dead end: what the whole-note read cuts off is one
+    `heading` argument away, and that read is complete (no second cap)."""
+    (harness.root / "Book.md").write_text(
+        "# Book\n\n" + "filler\n\n" * 3_000 + "## Verdict\n\nthe boat is called ORCHID-1\n",
+        encoding="utf-8",
+    )
+    async with _client(harness) as client:
+        whole = _text(await client.call_tool("read_note", {"path": "Book.md"}))
+        section = _text(
+            await client.call_tool("read_note", {"path": "Book.md", "heading": "Verdict"})
+        )
+
+    assert "[TRUNCATED]" in whole
+    assert "ORCHID-1" not in whole  # the whole-note read cannot show it
+    assert 'heading="Verdict"' in section
+    assert "the boat is called ORCHID-1" in section
+    assert "[TRUNCATED]" not in section
+
+
+@given(path=st.text(max_size=600), body=st.text(max_size=30_000), heading=st.text(max_size=2_000))
+@settings(deadline=None, max_examples=200)
+def test_frame_guarantees_hold_for_any_note(path: str, body: str, heading: str) -> None:
+    """The budget and the quarantine are guarantees, not examples (`AGENTS.md` §3, NFR-01)."""
+    framed = frame_vault_note(path, body, heading)
+
+    assert len(framed) <= 16_000
+    # One frame, opened and closed by the server: a note can never end its own quarantine.
+    assert framed.count("<vault_note") == 1
+    assert framed.count("</vault_note>") == 1
+    # Neither attribute can be closed early by a crafted path or heading.
+    assert re.fullmatch(
+        r'<vault_note path="[^"<>]*"( heading="[^"<>]*")?>', framed.split("\n", 1)[0]
+    )
+    assert framed.endswith("[TRUNCATED]\n</vault_note>") == (len(_escape(body)) > NOTE_LIMIT)
 
 
 def test_client_id_defaults_to_unknown() -> None:

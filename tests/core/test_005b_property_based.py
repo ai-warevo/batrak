@@ -107,6 +107,20 @@ def test_chunk_invariants_hold(text: str) -> None:
         )
 
 
+@given(_BODY_TEXT, st.integers(min_value=1, max_value=80))
+def test_every_chunk_fits_one_embedding_input(text: str, max_chars: int) -> None:
+    """A chunk is what the indexer sends the embedding server as one input.
+
+    The limit is a character count the server never sees, so the guarantee is twofold:
+    no run exceeds it, and the cutting drops nothing but line breaks and blank lines.
+    """
+    chunks = chunk_markdown(NOTE_PATH, text, max_chars=max_chars)
+
+    assert all(len(chunk.content) <= max_chars for chunk in chunks)
+    joined = "".join(chunk.content for chunk in chunks)
+    assert "".join(joined.split()) == "".join(text.split())
+
+
 @given(_BODY_TEXT)
 def test_links_are_vault_relative_in_both_modes(text: str) -> None:
     plain = chunk_markdown(NOTE_PATH, text, wikilinks=False)
