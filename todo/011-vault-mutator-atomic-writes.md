@@ -146,3 +146,62 @@ uv run pytest tests/mcp/test_011_mutator.py -v
 uv run pytest -m "not eval"
 ```
 Manual spot-check of the safety rule: `uv run python -c "import pathlib,re,sys; s=pathlib.Path('src/notekeeper_mcp/vault/mutator.py').read_text(); sys.exit(1 if re.search(r'os\.(remove|unlink)|Path\([^)]*\)\.unlink', s) else 0)"` must exit 0 (only `tmp.unlink(missing_ok=True)` on a temp file is permitted, and it must carry its justification comment).
+
+## Result
+
+**Status:** DONE — new `src/notekeeper_mcp/vault/mutator.py` (155 lines, inside the ≤ 250 budget),
+`has_frontmatter` promoted in `src/notekeeper_core/markdown_ast.py`, and
+`tests/mcp/test_011_mutator.py` (27 tests, real repos under `tmp_path`, no Postgres). Two Hypothesis
+properties for the new Layer-0 function were added to `tests/core/test_005b_property_based.py`
+(`AGENTS.md` §5). Every mutation entry point is jail → per-file lock → atomic write → attributed commit
+(`mcp(<client>): create|append|update|delete <path>`).
+
+**Gate (all green, no `NK_TEST_DB_DSN` — this task touches no Postgres):**
+```
+uv run ruff check . && uv run ruff format --check .   All checks passed! / 42 files already formatted
+uv run mypy src tests                                Success: no issues found in 35 source files
+uv run lint-imports                                  Contracts: 2 kept, 0 broken.
+uv run pytest tests/mcp/test_011_mutator.py -v       27 passed
+uv run pytest -m "not eval"                          163 passed, 49 skipped
+safety spot-check (os.remove/unlink grep)            exit 0
+```
+
+**Decisions / deviations worth knowing:**
+* `has_frontmatter` shares one delimiter scan with the chunker: a new private `_frontmatter_end(lines)`
+  backs both it and `_split_frontmatter`, so there is still exactly one definition of "a closed block".
+  An *empty* block (`---\n---`) now counts as frontmatter — previously it was indistinguishable from no
+  block, which would have made `create_note` prepend a second one.
+* Caller tags are sanitised before they reach YAML: tags containing whitespace, `[`, `]`, `{`, `}` or `,`
+  are dropped, because a `tags_csv` value like `"x]\nadmin: true"` would otherwise splice a new key into
+  the frontmatter document (`test_create_note_drops_tags_that_would_break_the_frontmatter`). Dropping is
+  deliberate — tags are metadata, and refusing the whole write for one odd tag is worse.
+* `.trash` collisions: the timestamp prefix applies only on collision, plus a `-1` counter loop so a third
+  collision inside the same second cannot overwrite an already-trashed note. `_trash_target` is tested
+  directly with a frozen clock (`test_trash_target_never_overwrites_a_trashed_note`) rather than relying
+  on three trashes landing in one second.
+* Only the *deletion* is committed (`commit_paths([rel])`); the `.trash/` copy is untracked on purpose —
+  it is neither swept in by `git add -A -- <rel>` nor by a future `git add .` (which never runs). A test
+  asserts `git status --porcelain --untracked-files=no` stays empty.
+* The client label is flattened to one line and capped at 40 chars, defaulting to `unknown`
+  (`test_client_label_is_flattened_and_defaulted`): `X-Client` arrives as an HTTP header in task 012, and
+  a newline in it must not turn one commit subject into a multi-paragraph message.
+* `read_text` and the read half of every read-modify-write go through `asyncio.to_thread`, so a large note
+  cannot block the event loop. A directory path raises `NoteNotFoundError` just like a missing file.
+* Guide test 14's `glob(".md.tmp-*")` cannot match the real temp name (`.<name>.md.tmp-<pid>-<hex>`); the
+  test asserts no path containing `.tmp-` anywhere under the vault instead. Guide test "no-op update"
+  also had to become "repeated update": a first `update_section` with the *current* body still normalises
+  the blank line before the next heading, so it is a genuine change and legitimately commits.
+* Extra guards beyond the guide's 18: empty-heading rejection, `update_section` on a missing file, atomic
+  write failure (`os.replace` monkeypatched to raise) leaves the old bytes and no temp file, and blocked
+  `.obsidian` paths.
+* `VaultMutator(root, git)` takes both positionally, and `client` is positional, matching the call sites
+  sketched in tasks 012/013.
+
+**Mutation checks** (each source restored, `cmp`-clean afterwards):
+* `_lock_for` returning a fresh `asyncio.Lock()` per call → `test_concurrent_appends_to_one_note_keep_every_payload`
+  fails (payload count 0 != 1): the per-file lock is what prevents lost updates.
+* `atomic_write_text` writing directly to the target → the failure test no longer raises `OSError` and the
+  old bytes are already gone.
+* `abs_path.unlink()` instead of `shutil.move` → both `.trash` tests fail (content not preserved).
+* One global lock for every path → `test_concurrent_writes_to_different_notes_overlap` times out.
+* `has_frontmatter` returning `True` unconditionally → 2 mutator + 2 property tests fail.

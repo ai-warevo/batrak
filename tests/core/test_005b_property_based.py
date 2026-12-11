@@ -12,7 +12,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from notekeeper_core.markdown_ast import chunk_markdown, iter_heading_lines
+from notekeeper_core.markdown_ast import chunk_markdown, has_frontmatter, iter_heading_lines
 from notekeeper_core.models import NoteChunk, PathEscapeError, compute_content_hash
 from notekeeper_core.path_jail import BLOCKED_SEGMENTS, resolve_vault_path, to_vault_relative
 from notekeeper_core.section_patcher import (
@@ -121,6 +121,18 @@ def test_frontmatter_is_never_indexed_and_tags_propagate(text: str) -> None:
     assert chunks
     assert "tags: [alpha]" not in {line for chunk in chunks for line in chunk.content.splitlines()}
     assert all("alpha" in {tag.casefold() for tag in chunk.tags} for chunk in chunks)
+
+
+@given(_BODY_TEXT)
+def test_has_frontmatter_requires_a_closed_leading_block(body: str) -> None:
+    assert has_frontmatter(body) is False  # `_BODY_TEXT` never opens with the delimiter
+    assert has_frontmatter(f"---\ntags: [alpha]\n---\n{body}") is True
+
+
+@given(_ANY_TEXT)
+def test_unclosed_frontmatter_stays_body_text(text: str) -> None:
+    opener = "---\n" + text.replace("---", "").replace("...", "")
+    assert has_frontmatter(opener) is False
 
 
 @given(st.lists(_FENCE_SAFE, max_size=5))

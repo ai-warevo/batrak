@@ -156,14 +156,27 @@ def _render(lines: list[str]) -> str:
     return "\n".join(lines[start:end])
 
 
-def _split_frontmatter(lines: list[str]) -> tuple[list[str], list[str]]:
-    """Return (frontmatter block, body lines). Unclosed frontmatter is body."""
+def has_frontmatter(text: str) -> bool:
+    """True when `text` opens with a closed YAML frontmatter block."""
+    return _frontmatter_end(normalise_lines(text)) is not None
+
+
+def _frontmatter_end(lines: list[str]) -> int | None:
+    """Index of the closing delimiter, or None when there is no closed block."""
     if not lines or lines[0].strip() != "---":
-        return [], lines
+        return None
     for index in range(1, len(lines)):
         if lines[index].strip() in {"---", "..."}:
-            return lines[1:index], lines[index + 1 :]
-    return [], lines
+            return index
+    return None
+
+
+def _split_frontmatter(lines: list[str]) -> tuple[list[str], list[str]]:
+    """Return (frontmatter block, body lines). Unclosed frontmatter is body."""
+    end = _frontmatter_end(lines)
+    if end is None:
+        return [], lines
+    return lines[1:end], lines[end + 1 :]
 
 
 def _clean_tag(value: str) -> str:
