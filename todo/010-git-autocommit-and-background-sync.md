@@ -168,3 +168,52 @@ uv run pytest tests/mcp/test_010_git_sync.py -v
 uv run pytest -m "not eval"
 ```
 Manual sanity check: after tests 7 and 11, `git -C <repo> status` must report a clean working tree with no in-progress rebase.
+
+## Result
+
+**Status:** DONE — new `src/notekeeper_mcp/vault/` package (`__init__.py` + `git_sync.py`, 177 lines,
+inside the ≤ 240 budget) and `tests/mcp/test_010_git_sync.py` (16 real-git tests). `SyncOutcome`,
+`GitSync` (`lock`, `ensure_repository`, `commit_paths`, `has_remote`, `sync_once`, `run_forever`) all
+live in `git_sync.py`; no `subprocess.run` and no `git add .` anywhere.
+
+**Gate (all green):**
+```
+uv run ruff check . && uv run ruff format --check .   All checks passed! / 40 files already formatted
+uv run mypy src tests                                Success: no issues found in 33 source files
+uv run lint-imports                                  Contracts: 2 kept, 0 broken.
+uv run pytest tests/mcp/test_010_git_sync.py -v      16 passed
+uv run pytest -m "not eval"                          134 passed, 49 skipped   (no NK_TEST_DB_DSN)
+```
+Task 010 never touches Postgres, so the DB-gated suites were not re-run against a container.
+
+**Decisions / deviations worth knowing:**
+* **Pull failure is split into two outcomes, unlike the guide's snippet.** The guide returns
+  `"conflict"` for *any* non-zero `pull`, which contradicts its own test 12 (remove the bare remote →
+  expect `"error"`) and logs "aborted after rebase conflict" when nothing was rebased. `sync_once` now
+  aborts only when `.git/rebase-merge` / `rebase-apply` exists; otherwise the failure is logged as
+  `git pull failed:` and reported as `"error"`. Both paths are tested: `test_error_logged_on_remote_outage`
+  (remote directory deleted) and `test_rejected_push_returns_error` (a `pre-receive` hook rejects the
+  push, so `pull` succeeds, `rev-list --count` says 1 ahead, and the push branch fails).
+* **Identity flags are applied to every command, not just mutating ones.** `_run` always passes
+  `-c user.name=... -c user.email=...`; one place to get right instead of four duplicated prefixes.
+  Covered by `test_commit_paths_records_author_identity`.
+* `interval_sec` is clamped to `>= 1`: `0` would turn `run_forever` into a busy loop. The worker's
+  sleep-then-work contract is tested (`test_run_forever_syncs_after_one_interval`): at 0.4 s the remote
+  has not received the local commit, after one interval it has. Mutation check: dropping the
+  `wait_for(stop.wait(), ...)` block makes that test fail; source restored byte-identically.
+* The 10-way concurrency test uses `asyncio.gather(..., return_exceptions=True)` and asserts every
+  result is a sha. Without it, a failing `gather` leaves 9 detached tasks and pytest-asyncio's loop
+  teardown hangs instead of reporting a failure — a failing test must not wedge CI. Mutation check:
+  removing `async with self._lock` yields 9 `ToolError: git commit failed` results and the test fails
+  cleanly.
+* Guide test 13 (`commit_after_failed_sync_still_works`) reuses the shared `_conflicted()` fixture rather
+  than repeating the four-repo clone setup; test 11 additionally asserts B's local commit is still HEAD
+  and that no conflict markers survive.
+* Packaging fix outside the listed files: added `src/notekeeper_mcp/vault/__init__.py` (the subpackage
+  cannot exist otherwise) and listed `notekeeper_mcp.vault` in `src/notekeeper_mcp/pyproject.toml`
+  `[tool.setuptools] packages`, mirroring the 009 fix — verified `uv build --package notekeeper-mcp` now
+  ships `notekeeper_mcp/vault/{__init__,git_sync}.py`.
+* `run_forever` swallows per-cycle exceptions with `log.exception`; `CancelledError` propagates because
+  it is a `BaseException`. All logged stderr is truncated to 200 chars
+  (`test_log_output_is_truncated` asserts the detail is exactly 200 with a 400-char URL), so note
+  contents or credentials in a remote URL never reach the logs.

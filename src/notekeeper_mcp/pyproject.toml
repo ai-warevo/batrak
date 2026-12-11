@@ -19,7 +19,12 @@ dependencies = [
 ]
 
 [tool.setuptools]
-packages = ["notekeeper_mcp", "notekeeper_mcp.storage", "notekeeper_mcp.indexer"]
+packages = [
+    "notekeeper_mcp",
+    "notekeeper_mcp.storage",
+    "notekeeper_mcp.indexer",
+    "notekeeper_mcp.vault",
+]
 
 [tool.setuptools.package-dir]
 notekeeper_mcp = "."
