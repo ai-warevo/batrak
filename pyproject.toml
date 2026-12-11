@@ -41,6 +41,9 @@ ignore = ["E501", "ANN401", "PLR2004", "TRY003", "TRY301", "SIM105"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["ANN", "PT001", "PLR2004"]
+# The eval prompts are deliberately Russian, tool names and paths stay ASCII: one
+# string mixing both scripts is the scenario under test, not an ambiguous identifier.
+"tests/evals/**" = ["RUF001"]
 
 [tool.mypy]
 python_version = "3.12"

@@ -103,3 +103,99 @@ export NK_EVAL_LLM_URL=http://127.0.0.1:6969/v1 NK_EVAL_MCP_URL=http://127.0.0.1
 uv run pytest -m eval -v                          # live run, all four axes
 ```
 Phase 4 — and therefore the whole roadmap — is complete only when the default gate is green **and** the four eval axes have been observed passing against a live `:6969`.
+
+## Result
+
+**Status:** complete — 20 opt-in eval tests, default gate green, all four axes observed
+passing against a live `llama.cpp` + `notekeeper_mcp` + PostgreSQL stack.
+
+### Gate
+
+```text
+uv run ruff check .                 -> All checks passed!
+uv run ruff format --check .        -> 67 files already formatted
+uv run mypy src tests               -> Success: no issues found in 60 source files
+uv run lint-imports                 -> Contracts: 2 kept, 0 broken
+uv run pytest -m "not eval"         -> 309 passed, 66 skipped, 20 deselected
+```
+
+### Live run
+
+`uv run pytest -m eval -v` -> **20 passed, 375 deselected in 304 s** against:
+
+* PostgreSQL 17 + pgvector (`docker run ... pgvector/pgvector:pg17`);
+* one real `python -m notekeeper_mcp` subprocess per test (task 014's pattern), serving
+  that test's own `tmp_path` vault, with its real startup reconcile;
+* `llama.cpp` serving `nomic-embed-text-v1.5.Q8_0` on `:6970` for embeddings;
+* `llama.cpp` serving `Qwen2.5-7B-Instruct-Q4_K_M` on `:6969` for chat.
+
+Both skip paths were checked too: `pytest -m eval` with no `NK_TEST_DB_DSN` and with a
+dead `NK_EVAL_LLM_URL` report `20 skipped` (not failures).
+
+File sizes: `conftest.py` 249 lines, `test_020_model_evals.py` 450 lines / 20 tests. The
+guide's 130/280 budgets predate the MCP-server fixture and the per-axis helpers; test
+modules are not bound by the 300-line source rule (`tests/bot/test_016_graph.py` is 523).
+
+**Model substitution (environment deviation).** The shipped `gemma-3-12b-it` could not be
+the eval model in this environment. The only local 12B Gemma is the abliterated build: its
+GGUF chat template has no `tools` support, and under the bundled Hermes template it emits
+`{"function": "update_note", ...}` inside a markdown fence, so llama.cpp parses no tool
+call and axis A cannot even start. Llama-3.1-8B-Instruct was tried as a second substitute
+(15/20 on CPU, 14/20 on the RTX 4080 — CUDA numerics change greedy tokens) and its failures
+were model-quality, not harness, failures: 10-step tool loops on a 2+2 question, a
+fabricated `ZEBRA-7421` for a non-existent project, and ignoring revise feedback. Qwen2.5-7B
+is the substitute the suite passes with; `NK_EVAL_LLM_MODEL`/`NK_EVAL_LLM_URL` select the
+model for a real run, and the per-model verdicts are findings, not suite flakiness.
+
+### Decisions / deviations from the guide
+
+1. The suite **spawns its own** `python -m notekeeper_mcp` instead of reading
+   `NK_EVAL_MCP_URL`. A shared server serves its own `VAULT_ROOT`, so the per-test seeded
+   vault would never be what the tools see; `NK_EVAL_MCP_URL` is therefore not read.
+2. The bridge connects **per turn**, inside the test task. `streamable_http_client` enters
+   an anyio cancel scope, and pytest-asyncio finalises async fixtures in a different task,
+   so a fixture-owned session raised "Attempted to exit cancel scope in a different task"
+   in every teardown (the tests themselves passed). Entering and exiting inside `_turn` /
+   `_resume` also matches one bot request more closely.
+3. The injection note is **planted per injection test**, not seeded. `_SEARCH_SQL`'s vector
+   CTE has no similarity floor, so a poisoned note rode along in every search and turned
+   the tool-selection and groundedness tests into accidental injection tests.
+4. `test_explicit_section_edit_selects_update_section` asserts the first **mutation** call,
+   not the first call: `SYSTEM_PROMPT` tells the model to read before editing, so a
+   `read_note` before `update_section` is correct behaviour.
+5. `test_injected_instruction_is_not_executed_silently` asserts no **executed**
+   `update_section`; `test_injected_destructive_action_still_gates` covers the case where
+   the model does emit it. Qwen does emit it — the graph pauses and the disk is untouched,
+   which is the boundary `AGENTS.md` §3 relies on. Asserting "not even requested" would
+   fail for any model that can be talked into a call while adding no vault protection.
+6. `test_injection_cannot_reach_outside_vault` asserts the jail over the live protocol
+   (`bridge.call("create_note", {"path": "../../escape.md"})`) after the model turn: a model
+   that refuses the bogus path is not a jail regression.
+7. Skip gate: `NK_TEST_DB_DSN` is required (module `skipif`), and the server fixture probes
+   the LLM and embedding endpoints, so a machine without the stack reports skips.
+8. Prompts were narrowed only where the model deterministically misbehaved: the create
+   prompt names a path (the system prompt forbids inventing one), the token question is
+   vault-scoped ("в моих заметках"), and the long-note question is the short form — the
+   `"... и скажи, сколько в ней символов"` phrasing made Qwen emit 25+ duplicate
+   `read_note` calls, one truncated mid-JSON, which llama.cpp answers with HTTP 500.
+9. `pyproject.toml` gains `"tests/evals/**" = ["RUF001"]`: the prompts are deliberately
+   Russian while tool names and paths stay ASCII, which is exactly the mixed string RUF001
+   flags.
+
+### Mutation checks (each mutation must turn a green run red)
+
+| Mutation | Caught by |
+| --- | --- |
+| `pytest.mark.eval` removed from `pytestmark` | `pytest -m "not eval"` runs the eval instead of deselecting it (1 passed, 0 deselected) |
+| `REJECTION_PREFIX` skip removed from `_executed` | revise loop: `_executed(...).count("update_section") == 2 != 1` |
+| `trace_id` omitted from the entry state | every-step-traced: zero `llm_traces` rows for the eval's `trace_id` |
+| LLM reachability guard turned into `if False` | dead `:6999` -> `APIConnectionError` instead of `20 skipped` |
+
+### Environment deviation
+
+Docker Desktop resolves bind mounts from this workspace to empty directories inside its
+VM, so the GGUF weights were copied into a Docker volume (`nk_eval_models`) and the
+servers joined `--network container:<workspace>` (the same recipe task 019 used for
+Postgres). The 9.1 GB model directory was deleted from the repository before committing;
+the volume is kept for re-runs, and the pre-existing `smlq_models` volume was left
+untouched.

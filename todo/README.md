@@ -102,7 +102,7 @@ No other task touches more than 3 *source* modules, and no task mixes two unrela
 | 017 | [017-telegram-auth-keyboards-handlers.md](017-telegram-auth-keyboards-handlers.md) | [x] | 016 | Silent-drop auth middleware, `[Approve/Request Changes/Cancel]` keyboards, resume handlers. |
 | 018 | [018-entrypoints-and-health-endpoints.md](018-entrypoints-and-health-endpoints.md) | [x] | 012, 014, 017 | `python -m` entrypoints for both services and `/health` on each (NFR-03). |
 | 019 | [019-dockerfiles-and-compose-wiring.md](019-dockerfiles-and-compose-wiring.md) | [x] | 006, 010, 018 | Production Dockerfiles, full compose wiring, healthchecks, Git-safe-directory setup. |
-| 020 | [020-eval-suite.md](020-eval-suite.md) | [ ] | 013, 014, 016, 019 | `@pytest.mark.eval` live-model suite: tool selection, gate enforcement, injection, grounding. |
+| 020 | [020-eval-suite.md](020-eval-suite.md) | [x] | 013, 014, 016, 019 | `@pytest.mark.eval` live-model suite: tool selection, gate enforcement, injection, grounding. |
 
 ## Phase 5 — Observability (Prometheus + Grafana, `X-Trace-Id`)
 
