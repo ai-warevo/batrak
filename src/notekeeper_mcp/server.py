@@ -161,7 +161,7 @@ def _register_read_tools(server: MCPServer[AppContext]) -> None:
                 parts.append(frame_vault_note(hit.file_path, body, hit.heading_path))
             return "\n\n".join(parts)
 
-        return await _call(run)
+        return await _call(ctx, "search_vault", run)
 
     @server.tool(description="Read full note content or a specific markdown section by heading.")
     async def read_note(ctx: Context[AppContext, Any], path: str, heading: str = "") -> str:
@@ -175,7 +175,7 @@ def _register_read_tools(server: MCPServer[AppContext]) -> None:
             body = extract_section(text, wanted, path=rel).full_text if wanted else text
             return frame_vault_note(rel, body, wanted.lstrip("#").strip())
 
-        return await _call(run)
+        return await _call(ctx, "read_note", run)
 
 
 def parse_tags_csv(raw: str) -> list[str]:
@@ -215,7 +215,7 @@ def _register_write_tools(server: MCPServer[AppContext]) -> None:
                 _rel(app, path), content, parse_tags_csv(tags_csv), client_id(ctx)
             )
 
-        return await _call(run)
+        return await _call(ctx, "create_note", run)
 
     @server.tool(description="Append text to the end of a note or under a specific heading.")
     async def append_to_note(
@@ -227,7 +227,7 @@ def _register_write_tools(server: MCPServer[AppContext]) -> None:
                 _rel(app, path), content, heading.strip(), client_id(ctx)
             )
 
-        return await _call(run)
+        return await _call(ctx, "append_to_note", run)
 
     @server.tool(description="Replace the body of a specific heading section in an existing note.")
     async def update_section(
@@ -241,7 +241,7 @@ def _register_write_tools(server: MCPServer[AppContext]) -> None:
                 _rel(app, path), heading.strip(), new_content, client_id(ctx)
             )
 
-        return await _call(run)
+        return await _call(ctx, "update_section", run)
 
     @server.tool(description="Move a note to the vault .trash folder and remove it from the index.")
     async def delete_note(ctx: Context[AppContext, Any], path: str) -> str:
@@ -254,7 +254,7 @@ def _register_write_tools(server: MCPServer[AppContext]) -> None:
             await delete_file(app.pool, rel)
             return summary
 
-        return await _call(run)
+        return await _call(ctx, "delete_note", run)
 
 
 Lifespan = Callable[[MCPServer[AppContext]], AbstractAsyncContextManager[AppContext]]

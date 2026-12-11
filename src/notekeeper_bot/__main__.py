@@ -1,5 +1,6 @@
 """`python -m notekeeper_bot`: polling bot plus its `/health` sidecar (`NFR-03`).
-One `psycopg_pool.AsyncConnectionPool` on `DB_DSN` backs checkpoints and `llm_traces`.
+One `psycopg_pool.AsyncConnectionPool` on `DB_DSN` backs checkpoints and `llm_traces`;
+`observability.py` adds the trace-id log filter and the Prometheus scrape port.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from psycopg_pool import AsyncConnectionPool
 from notekeeper_bot.config import load_bot_settings
 from notekeeper_bot.graph.workflow import build_graph
 from notekeeper_bot.mcp_bridge import NotekeeperBridge
+from notekeeper_bot.observability import MetricsServer, configure_logging
 from notekeeper_bot.telegram.handlers import BotDeps, build_dispatcher
 from notekeeper_bot.tracing import TraceStore
 
@@ -50,53 +52,53 @@ class HealthRunner:
             await self._runner.cleanup()
 
 
-LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
-
-
-def configure_logging() -> None:
-    """Single-line records; the `trace_id` travels inside the message text (`NFR-03`)."""
-    logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
-
-
 async def amain() -> None:
     settings = load_bot_settings()  # fails fast without TG_BOT_TOKEN / TG_ALLOWED_USER_IDS
     configure_logging()
     # One startup line; never the token or the DSN (`AGENTS.md` §3).
     logging.getLogger(__name__).info("bot starting; health on port %d", BOT_HEALTH_PORT)
-    pool = AsyncConnectionPool(
-        settings.db_dsn,
-        min_size=1,
-        max_size=10,
-        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
-        open=False,
-    )
-    await pool.open()
+    metrics = MetricsServer(settings.tg_metrics_port)
+    metrics.start()  # a bind failure only disables metrics (one ERROR line), never the bot
     try:
-        # `row_factory=dict_row` is invisible to psycopg's pool type, and the saver needs it.
-        saver = AsyncPostgresSaver(pool)  # type: ignore[arg-type]
-        await saver.setup()  # checkpoint tables; idempotent, same DB
-        tracer = TraceStore(pool)
-        await tracer.open()  # llm_traces; idempotent, same DB
-        bridge = NotekeeperBridge(settings.mcp_url, max_output_chars=settings.max_tool_output_chars)
-        await bridge.connect()
-        model = AsyncOpenAI(base_url=settings.ai_llm_url, api_key="local")
-        graph = build_graph(model, bridge, tracer, settings, saver)
-        deps = BotDeps(settings=settings, graph=graph, bridge=bridge, tracer=tracer)
-        defaults = DefaultBotProperties(parse_mode=ParseMode.MARKDOWN)
-        bot = Bot(token=settings.tg_bot_token, default=defaults)
-        dispatcher = build_dispatcher(deps)  # auth gate and router, in that order
-        runner = HealthRunner(port=BOT_HEALTH_PORT)
-        await runner.start()
+        pool = AsyncConnectionPool(
+            settings.db_dsn,
+            min_size=1,
+            max_size=10,
+            kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+            open=False,
+        )
+        await pool.open()
         try:
-            # Otherwise every message sent while the bot was down replays in a burst.
-            await bot.delete_webhook(drop_pending_updates=True)
-            await dispatcher.start_polling(bot)
+            # `row_factory=dict_row` is invisible to psycopg's pool type, and the saver
+            # needs it.
+            saver = AsyncPostgresSaver(pool)  # type: ignore[arg-type]
+            await saver.setup()  # checkpoint tables; idempotent, same DB
+            tracer = TraceStore(pool)
+            await tracer.open()  # llm_traces; idempotent, same DB
+            bridge = NotekeeperBridge(
+                settings.mcp_url, max_output_chars=settings.max_tool_output_chars
+            )
+            await bridge.connect()
+            model = AsyncOpenAI(base_url=settings.ai_llm_url, api_key="local")
+            graph = build_graph(model, bridge, tracer, settings, saver)
+            deps = BotDeps(settings=settings, graph=graph, bridge=bridge, tracer=tracer)
+            defaults = DefaultBotProperties(parse_mode=ParseMode.MARKDOWN)
+            bot = Bot(token=settings.tg_bot_token, default=defaults)
+            dispatcher = build_dispatcher(deps)  # auth gate and router, in that order
+            runner = HealthRunner(port=BOT_HEALTH_PORT)
+            await runner.start()
+            try:
+                # Otherwise every message sent while the bot was down replays in a burst.
+                await bot.delete_webhook(drop_pending_updates=True)
+                await dispatcher.start_polling(bot)
+            finally:
+                await runner.stop()
+                await bridge.close()
+                await model.close()
         finally:
-            await runner.stop()
-            await bridge.close()
-            await model.close()
+            await pool.close()
     finally:
-        await pool.close()
+        metrics.stop()
 
 
 def main() -> None:

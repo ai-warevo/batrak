@@ -1,5 +1,7 @@
 # Single PostgreSQL 17 + pgvector database for both `notekeeper_mcp` and `notekeeper_bot`,
 # plus the two application services. `docker compose up -d` starts the whole stack.
+# `prometheus` and `grafana` sit behind the `observability` profile:
+# `docker compose --profile observability up -d` opts in (Grafana on 127.0.0.1:3000).
 # `.env` (git-ignored) supplies secrets and may set `VAULT_HOST_PATH` (default `./vault`)
 # and `AI_LLM_MODEL`.
 services:
@@ -59,7 +61,12 @@ services:
       AI_LLM_MODEL: ${AI_LLM_MODEL:-gemma-3-12b-it}
       MCP_URL: http://notekeeper-mcp:4242/mcp
       DB_DSN: postgresql://${DB_USER:-notekeeper}:${DB_PASSWORD:-notekeeper_secret_change_me}@postgres:5432/${DB_NAME:-notekeeper}
-    ports: ["8080:8080"]
+      # Prometheus scrape port for the bot's own metrics; the code default is the same
+      # number, compose sets it so the container value is explicit. No `.env` key.
+      TG_METRICS_PORT: "9091"
+    ports:
+      - "8080:8080"              # /health
+      - "127.0.0.1:9091:9091"    # operator curl; Prometheus scrapes via the service name
     extra_hosts: ["host.docker.internal:host-gateway"]
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request as u;u.urlopen('http://127.0.0.1:8080/health',timeout=3)\""]
@@ -73,5 +80,50 @@ services:
       notekeeper-mcp: { condition: service_started }
     restart: unless-stopped
 
+  prometheus:
+    # `notekeeper-mcp` needs no service of its own here: its `/metrics` shares port 4242.
+    image: prom/prometheus:v3.16.0
+    profiles: ["observability"]
+    container_name: notekeeper-prometheus
+    volumes:
+      - ./tools/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - nk_prometheus:/prometheus
+    # `expose`, not `ports`: only Grafana reads it, over the compose network.
+    expose:
+      - "9090"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+
+  grafana:
+    image: grafana/grafana:13.3.2
+    profiles: ["observability"]
+    container_name: notekeeper-grafana
+    environment:
+      # Anonymous Viewer on loopback only: no admin account, no telemetry, and the
+      # dashboard is provisioned read-only from the repository.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/notekeeper.json
+    volumes:
+      - ./tools/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./tools/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 384M
+
 volumes:
   nk_pg:
+  nk_prometheus:

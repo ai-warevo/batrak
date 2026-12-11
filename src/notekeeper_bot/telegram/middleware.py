@@ -17,6 +17,8 @@ from aiogram import BaseMiddleware
 from aiogram.types import TelegramObject, Update
 from aiogram.types.update import UpdateTypeLookupError
 
+from notekeeper_bot.observability import record_update
+
 log = logging.getLogger(__name__)
 
 
@@ -46,6 +48,9 @@ class AuthMiddleware(BaseMiddleware):
         user_id = sender_id(event)
         if user_id is None or user_id not in self._allowed:
             # Silent on purpose: any reply confirms the bot exists. The rejected id is
-            # not logged either — an INFO line would leak who tried.
+            # not logged either — an INFO line would leak who tried. The counter is a
+            # plain accepted/dropped tally, so it leaks nothing.
+            record_update("dropped")
             return None
+        record_update("accepted")
         return await handler(event, data)

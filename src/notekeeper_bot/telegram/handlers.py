@@ -25,9 +25,10 @@ from notekeeper_bot.config import BotSettings
 from notekeeper_bot.graph.state import BotState
 from notekeeper_bot.graph.workflow import APOLOGY
 from notekeeper_bot.mcp_bridge import NotekeeperBridge
+from notekeeper_bot.observability import TraceIdMiddleware, ensure_trace_id
 from notekeeper_bot.telegram.keyboards import parse_callback, review_keyboard
 from notekeeper_bot.telegram.middleware import AuthMiddleware
-from notekeeper_bot.tracing import TraceStore, new_trace_id, render_stats
+from notekeeper_bot.tracing import TraceStore, render_stats
 
 log = logging.getLogger(__name__)
 
@@ -218,7 +219,8 @@ async def handle_text(message: Message, deps: BotDeps) -> None:
         log.info("chat=%s review feedback received", chat_id)
         await resume(deps, message, chat_id, {"action": "revise", "feedback": text})
         return
-    trace_id = new_trace_id()
+    # One id per update, set by `TraceIdMiddleware`; the same id rides every MCP call.
+    trace_id = ensure_trace_id()
     log.info("trace=%s chat=%s turn started", trace_id, chat_id)
     state: BotState = {
         "messages": [{"role": "user", "content": text}],
@@ -281,6 +283,11 @@ def build_router(deps: BotDeps) -> Router:
 def build_dispatcher(deps: BotDeps) -> Dispatcher:
     """The gate must wrap every update type, so it goes on `update`, before the router."""
     dispatcher = Dispatcher(storage=MemoryStorage())
+    # Registered BEFORE the gate on purpose. aiogram 3 runs outer middlewares in
+    # registration order (`MiddlewareManager.wrap_middlewares` wraps in reverse, so the
+    # first registered is the outermost): the trace id must exist when the gate counts
+    # the update and when the handler runs.
+    dispatcher.update.outer_middleware(TraceIdMiddleware())
     dispatcher.update.outer_middleware(AuthMiddleware(set(deps.settings.tg_allowed_user_ids)))
     dispatcher.include_router(build_router(deps))
     return dispatcher

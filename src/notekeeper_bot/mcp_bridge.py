@@ -22,6 +22,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.types import CallToolResult, TextContent, Tool
 
 from mcp import ClientSession
+from notekeeper_bot.observability import http_client_kwargs
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +69,10 @@ class NotekeeperBridge:
                     headers={"X-Client": CLIENT_NAME},
                     # `read` is long because a hybrid search may embed a query first.
                     timeout=httpx2.Timeout(30.0, read=120.0),
+                    # Per-request `X-Trace-Id` from the update's `ContextVar`: one client
+                    # lives for the whole process, so a static header would freeze the
+                    # first update's id into every later call.
+                    **http_client_kwargs(),
                 )
             )
             read, write = await stack.enter_async_context(

@@ -39,8 +39,14 @@ def _services() -> dict[str, str]:
     return {name: "\n".join(body) for name, body in blocks.items()}
 
 
-def test_compose_has_three_services() -> None:
-    assert set(_services()) == {"postgres", "notekeeper-mcp", "notekeeper-bot"}
+def test_compose_has_core_and_observability_services() -> None:
+    services = _services()
+    # `prometheus` and `grafana` exist only behind the profile: plain `up` still
+    # starts the three core services and nothing else.
+    assert {"postgres", "notekeeper-mcp", "notekeeper-bot"} <= set(services)
+    assert {"prometheus", "grafana"} <= set(services)
+    for name in ("prometheus", "grafana"):
+        assert 'profiles: ["observability"]' in services[name]
 
 
 def test_mcp_dsn_points_at_service_name() -> None:

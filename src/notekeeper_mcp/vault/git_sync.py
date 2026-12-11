@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Literal
 
 from notekeeper_core.models import ToolError, ToolErrorCode
+from notekeeper_mcp.observability import GIT_SYNC
 
 log = logging.getLogger(__name__)
 
@@ -187,6 +188,8 @@ class GitSync:
             if stop.is_set():
                 return
             try:
-                await self.sync_once()
+                outcome = await self.sync_once()
+                GIT_SYNC.labels(status=outcome.status).inc()
             except Exception:  # one failed cycle must never kill the worker
+                GIT_SYNC.labels(status="error").inc()
                 log.exception("git sync iteration failed")

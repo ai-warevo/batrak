@@ -25,6 +25,7 @@ from starlette.requests import Request
 
 from notekeeper_bot import __main__ as bot_main
 from notekeeper_bot.config import BotSettings
+from notekeeper_bot.observability import LOG_FORMAT
 from notekeeper_bot.telegram.handlers import BotDeps
 from notekeeper_bot.telegram.handlers import build_dispatcher as real_build_dispatcher
 from notekeeper_bot.telegram.middleware import AuthMiddleware
@@ -236,6 +237,7 @@ class _Wiring:
     dispatcher: Dispatcher | None = None
     port: int | None = None
     webhook_drop: bool | None = None
+    metrics_port: int | None = None
     pool_kwargs: dict[str, Any] = field(default_factory=dict)
     events: list[str] = field(default_factory=list)
 
@@ -307,6 +309,19 @@ def _patch_amain(monkeypatch: pytest.MonkeyPatch) -> _Wiring:
         async def stop(self) -> None:
             events.append("health-stop")
 
+    class _Metrics:
+        """Never the real one: it would bind 9091 from inside a unit test."""
+
+        def __init__(self, port: int) -> None:
+            wiring.metrics_port = port
+            events.append("metrics")
+
+        def start(self) -> None:
+            events.append("metrics-start")
+
+        def stop(self) -> None:
+            events.append("metrics-stop")
+
     def _build(deps: BotDeps) -> Dispatcher:
         wiring.deps = deps
         wiring.dispatcher = real_build_dispatcher(deps)
@@ -324,6 +339,7 @@ def _patch_amain(monkeypatch: pytest.MonkeyPatch) -> _Wiring:
         "AsyncOpenAI": _Model,
         "Bot": _Bot,
         "HealthRunner": _Health,
+        "MetricsServer": _Metrics,
         "build_graph": lambda *args: "graph",
         "build_dispatcher": _build,
     }.items():
@@ -357,8 +373,18 @@ async def test_auth_middleware_applied_before_router(monkeypatch: pytest.MonkeyP
     assert "bridge-connect" in wiring.events
     assert wiring.webhook_drop is True  # else old messages replay in a burst
     assert wiring.events.index("health-start") < wiring.events.index("polling")
-    # Shutdown order: the probe goes first, the pool last.
-    assert wiring.events[-4:] == ["health-stop", "bridge-close", "model-close", "pool-close"]
+    # The scrape port comes from settings, and it is up before anything that can fail
+    # after it: whatever happens next, `metrics-stop` must still run (outermost `finally`).
+    assert wiring.metrics_port == deps.settings.tg_metrics_port
+    assert wiring.events.index("metrics-start") < wiring.events.index("pool")
+    # Shutdown order: the probe goes first, the pool last, then the scrape port.
+    assert wiring.events[-5:] == [
+        "health-stop",
+        "bridge-close",
+        "model-close",
+        "pool-close",
+        "metrics-stop",
+    ]
 
 
 async def test_configure_logging_does_not_leak_secrets(
@@ -371,12 +397,15 @@ async def test_configure_logging_does_not_leak_secrets(
     def _spy(**kwargs: Any) -> None:
         calls.append(kwargs)
         real_basic_config(**kwargs)
+        # `force=True` drops every root handler, pytest's capture handler included.
+        logging.getLogger().addHandler(caplog.handler)
 
     monkeypatch.setattr(logging, "basicConfig", _spy)
     wiring = _patch_amain(monkeypatch)
     await bot_main.amain()
 
-    assert calls == [{"level": logging.INFO, "format": bot_main.LOG_FORMAT}]
+    assert calls == [{"level": logging.INFO, "format": LOG_FORMAT, "force": True}]
+    assert "%(trace_id)s" in LOG_FORMAT  # every root line carries the correlation id
     assert "bot starting" in caplog.text  # logging is configured and reaches the root
     assert wiring.settings.tg_bot_token not in caplog.text
     assert wiring.settings.db_dsn not in caplog.text

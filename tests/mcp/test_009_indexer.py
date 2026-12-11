@@ -10,6 +10,7 @@ import json
 import os
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
 import asyncpg
 import httpx
@@ -87,9 +88,9 @@ class _CountingIndexer(VaultIndexer):
         self.reindex_calls = 0
         self.remove_calls = 0
 
-    async def reindex_file(self, abs_path: Path) -> bool:
+    async def reindex_file(self, abs_path: Path, **kwargs: Any) -> bool:
         self.reindex_calls += 1
-        return await super().reindex_file(abs_path)
+        return await super().reindex_file(abs_path, **kwargs)
 
     async def remove_file(self, rel_path: str) -> None:
         self.remove_calls += 1

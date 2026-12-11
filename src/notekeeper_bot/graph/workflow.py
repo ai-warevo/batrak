@@ -7,6 +7,7 @@ per-turn diff goes into the message list, never into `system`.
 Destructive mutations (`update_section`, `delete_note`) pause on `interrupt()` before
 the MCP server sees them; `Command(resume={"action": …})` then executes the call,
 loops back to the model with the owner's critique, or ends with the vault untouched.
+The diff the owner reviews is built in `preview.py`.
 """
 
 from __future__ import annotations
@@ -24,10 +25,11 @@ from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletionFunctionToolParam, ChatCompletionMessageParam
 
 from notekeeper_bot.config import BotSettings
+from notekeeper_bot.graph.preview import ERROR_PREFIX, preview
 from notekeeper_bot.graph.state import BotState, ReviewPayload
 from notekeeper_bot.mcp_bridge import McpBridgeError, NotekeeperBridge
+from notekeeper_bot.observability import record_llm, record_review
 from notekeeper_bot.tracing import TraceStore, new_trace_id
-from notekeeper_core.section_patcher import build_unified_diff
 
 SYSTEM_PROMPT = """\
 You manage the user's Obsidian vault through MCP tools.
@@ -39,7 +41,6 @@ When you have enough information, answer in the user's language without calling 
 
 DESTRUCTIVE_TOOLS = frozenset({"update_section", "delete_note"})
 REJECTION_PREFIX = "REJECTED BY USER REVIEW: "
-ERROR_PREFIX = "ERROR: "
 MALFORMED_ARGUMENTS = f"{ERROR_PREFIX}malformed arguments, provide valid JSON"
 # A fixed string on purpose: a filtered or empty completion still owes the user an answer.
 APOLOGY = "Sorry, I could not produce an answer. Please try again."
@@ -47,56 +48,6 @@ REVIEW_HINTS = {
     "update_section": "update_section replaces the body of a heading.",
     "delete_note": "delete_note moves the note into .trash.",
 }
-
-_OPEN_TAG = "<vault_note"
-_CLOSE_TAG = "</vault_note>"
-_ESCAPED_OPEN = r"<\vault_note"
-_ESCAPED_CLOSE = r"<\/vault_note>"
-
-
-def unwrap_vault_note(text: str) -> str:
-    """Undo `notekeeper_mcp.formatting.frame_vault_note` so the diff shows the note itself.
-
-    Tolerant by design: text without the frame (an error string, a bare body) is
-    returned unchanged, because the review gate must not depend on the server's
-    rendering to stay safe.
-    """
-    if not text.startswith(_OPEN_TAG):
-        return text
-    tag_end = text.find(">")
-    if tag_end < 0:
-        return text
-    body = text[tag_end + 1 :]
-    if body.startswith("\n"):  # the frame always puts the body on the line after the tag
-        body = body[1:]
-    if body.endswith(_CLOSE_TAG):
-        body = body[: -len(_CLOSE_TAG)].removesuffix("\n")
-    return body.replace(_ESCAPED_CLOSE, _CLOSE_TAG).replace(_ESCAPED_OPEN, _OPEN_TAG)
-
-
-def section_body(text: str) -> str:
-    """Drop the heading line that `read_note(heading=…)` puts first; the body is what changes."""
-    first, _, rest = text.partition("\n")
-    return rest.strip("\n") if first.lstrip().startswith("#") else text
-
-
-def _unframed_or_raise(raw: str) -> str:
-    # The bridge renders a tool failure as "ERROR: …" text instead of raising.
-    if raw.startswith(ERROR_PREFIX):
-        raise RuntimeError(raw[len(ERROR_PREFIX) :].strip() or "read_note failed")
-    return unwrap_vault_note(raw)
-
-
-async def _preview(bridge: NotekeeperBridge, name: str, args: dict[str, Any]) -> str:
-    """Diff the stored text against the proposed write; raises when the preview fails."""
-    path = str(args.get("path", ""))
-    if name == "delete_note":
-        raw = await bridge.call("read_note", {"path": path})
-        return build_unified_diff(_unframed_or_raise(raw), "", path, "")
-    heading = str(args.get("heading", ""))
-    raw = await bridge.call("read_note", {"path": path, "heading": heading})
-    old = section_body(_unframed_or_raise(raw))
-    return build_unified_diff(old, str(args.get("new_content", "")), path, heading)
 
 
 def _assistant_message(message: Any) -> dict[str, Any]:
@@ -220,23 +171,29 @@ def build_graph(
             [{"role": "system", "content": SYSTEM_PROMPT}, *state["messages"]],
         )
         tools = cast(list[ChatCompletionFunctionToolParam], await bridge.tool_schemas())
-        completion = await model.chat.completions.create(
-            model=settings.ai_llm_model,
-            messages=messages,
-            tools=tools,
-            max_tokens=settings.max_tokens,  # `AGENTS.md` §2 pins 1024
-            temperature=0.0,
-            extra_body={"chat_template_kwargs": {"add_generation_prompt": True}},
-        )
+        try:
+            completion = await model.chat.completions.create(
+                model=settings.ai_llm_model,
+                messages=messages,
+                tools=tools,
+                max_tokens=settings.max_tokens,  # `AGENTS.md` §2 pins 1024
+                temperature=0.0,
+                extra_body={"chat_template_kwargs": {"add_generation_prompt": True}},
+            )
+        except Exception:
+            record_llm("error", time.perf_counter() - started, 0, 0)
+            raise
         latency_ms = int((time.perf_counter() - started) * 1000)
         message = completion.choices[0].message if completion.choices else None
-        usage = completion.usage
+        prompt_tokens = int(getattr(completion.usage, "prompt_tokens", 0) or 0)
+        completion_tokens = int(getattr(completion.usage, "completion_tokens", 0) or 0)
+        record_llm("ok", latency_ms / 1000, prompt_tokens, completion_tokens)
         await tracer.record(
             trace_id=trace_id,
             chat_id=int(state.get("chat_id", 0)),
             step=step,
-            prompt_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
-            completion_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
             latency_ms=latency_ms,
             tool_calls=_requested_tools(message),
         )
@@ -271,11 +228,12 @@ def build_graph(
             "note": REVIEW_HINTS.get(name, ""),
         }
         try:
-            payload["diff"] = await _preview(bridge, name, args)
+            payload["diff"] = await preview(bridge, name, args)
         except Exception as err:
             payload["note"] = f"Preview unavailable: {err}"
         # Resuming re-runs this node from the top, so nothing above is a side effect.
         decision = interrupt(payload)
+        record_review(decision)
         return _review_outcome(call, decision)
 
     builder = StateGraph(BotState)

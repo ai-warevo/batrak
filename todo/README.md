@@ -115,7 +115,7 @@ No other task touches more than 3 *source* modules, and no task mixes two unrela
 
 | Task | File | Status | Dependencies | Summary |
 | :-- | :-- | :-- | :-- | :-- |
-| 021 | [021-observability-prometheus-grafana.md](021-observability-prometheus-grafana.md) | [ ] | 018, 019 | `/metrics` on both services, `X-Trace-Id` correlation, optional `observability` compose profile with provisioned Grafana dashboard. |
+| 021 | [021-observability-prometheus-grafana.md](021-observability-prometheus-grafana.md) | [x] | 018, 019 | `/metrics` on both services, `X-Trace-Id` correlation, optional `observability` compose profile with provisioned Grafana dashboard. |
 
 ## Addendum — vault link format & fixture
 

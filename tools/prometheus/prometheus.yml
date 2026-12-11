@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 5s
+  scrape_timeout: 4s
+
+scrape_configs:
+  - job_name: notekeeper_mcp
+    static_configs:
+      - targets: ["notekeeper-mcp:4242"]
+  - job_name: notekeeper_bot
+    static_configs:
+      - targets: ["notekeeper-bot:9091"]

@@ -14,6 +14,7 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError as MCPToolError
 
 from notekeeper_core.models import ToolError as CoreToolError
+from notekeeper_mcp.observability import bind_trace_id, timed_tool
 
 # `docs/MCP_CONTRACT.md` §2: note bodies are capped at 12,000 chars, which keeps a
 # framed response well inside NFR-01's 16 KB limit (see `frame_vault_note`).
@@ -63,9 +64,10 @@ def frame_vault_note(path: str, body: str, heading: str = "", *, limit: int = NO
     return head + text + tail
 
 
-async def _call(action: Callable[[], Awaitable[str]]) -> str:
-    """Render a core `ToolError` as an MCP tool error: `isError: true`, message intact."""
+async def _call(ctx: Context[Any, Any], tool: str, action: Callable[[], Awaitable[str]]) -> str:
+    """Time and count `action`, then render a core `ToolError` as an MCP tool error."""
+    bind_trace_id(ctx)  # the per-call header wins over the ASGI middleware's value
     try:
-        return await action()
+        return await timed_tool(tool, client_id(ctx), action)
     except CoreToolError as err:
         raise MCPToolError(str(err)) from err

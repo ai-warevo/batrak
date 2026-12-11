@@ -33,6 +33,8 @@ class BotSettings(BaseSettings):
     # NFR-01 tool output cap, and the Telegram hard limit for one message.
     max_tool_output_chars: int = Field(default=16000)
     max_message_chars: int = Field(default=4096)
+    # Prometheus scrape port for the bot's own metrics (`observability.py`); optional.
+    tg_metrics_port: int = Field(default=9091)
 
 
 def load_bot_settings() -> BotSettings:

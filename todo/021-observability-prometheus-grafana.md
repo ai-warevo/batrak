@@ -678,3 +678,58 @@ open http://127.0.0.1:3000                 # Grafana, pre-loaded dashboard (anon
 docker compose --profile observability down
 ```
 Expected: two 200 scrapes, the echo check prints `trace id echoed`, and Grafana shows the dashboard without logging in. `/health` on `4242` and `8080` must still return 200 after the middleware is added.
+
+## Result
+
+**Status:** complete — `/metrics` on both services, one `X-Trace-Id` per Telegram update
+through every MCP call, optional `observability` compose profile with a provisioned Grafana
+dashboard. No OpenTelemetry.
+
+### Gate
+
+```text
+uv run ruff check .                 -> All checks passed!
+uv run ruff format --check .        -> 72 files already formatted
+uv run mypy src tests               -> Success: no issues found in 65 source files
+uv run lint-imports                 -> Contracts: 2 kept, 0 broken
+uv run pytest -m "not eval"         -> 348 passed, 66 skipped, 20 deselected   (no DB)
+uv run pytest -m "not eval"         -> 414 passed, 20 deselected               (live pgvector:pg17)
+```
+
+### Live run
+
+* Real `python -m notekeeper_mcp` under uvicorn: `/health` 200, `/metrics` 200
+  (`text/plain; version=0.0.4`), `X-Trace-Id: trace-smoke` echoed on the response.
+* Bot `MetricsServer` on `:9091` serves `notekeeper_bot_*`; `NotekeeperBridge` with
+  `_trace_id.set("trace-e2e-0001")` -> session, access and tool-error log lines on the server
+  all carry `trace=trace-e2e-0001` (0 lines without it); `tool_calls_total{tool="read_note"}`
+  `ok=1 error=1`, `indexer_runs_total{trigger="startup",status="ok"}=1`, `chunks_embedded_total=2`.
+* `promtool check config` (prom/prometheus:v3.16.0): SUCCESS; `/api/v1/targets` lists both jobs.
+* grafana/grafana:13.3.2 with the shipped provisioning: datasource `prometheus` (default,
+  read-only), dashboard `Obsi.Note-O-Keeper` in folder `notekeeper` (11 panels, `canSave=False`),
+  anonymous proxy to Prometheus OK, no provisioning errors.
+
+### Decisions / deviations from the guide
+
+1. **aiogram outer middleware order is the opposite of the plan.** `MiddlewareManager.wrap_middlewares`
+   wraps in reverse, so the **first** registered middleware is outermost. `TraceIdMiddleware` is
+   registered before `AuthMiddleware`; `test_trace_middleware_is_registered_outermost` drives
+   aiogram's own wrapping to assert it.
+2. `configure_logging()` uses `basicConfig(force=True)`: `MCPServer.__init__` installs the MCP
+   SDK's `RichHandler` on the root logger at import, which made the plain `basicConfig` a silent
+   no-op (observed live: no `trace=` on any line). Regression test in `tests/mcp/test_021_observability.py`.
+3. `timed_tool` records in a `finally` with a `status` flag; the guide's `except … raise` form
+   returned before counting, so errors were never recorded.
+4. The server binds the trace id from `ctx.request_context.request` headers (`bind_trace_id`):
+   long-lived session tasks do not inherit the ASGI `ContextVar`.
+5. `record_review` takes the raw `interrupt()` resume value (dict `action` or enum; unknown -> `cancel`).
+6. A `GitSync.run_forever` cycle that raises counts as `status="error"`.
+7. `workflow.py` exceeded 300 lines -> frame/diff helpers moved to `graph/preview.py`.
+
+### Environment deviation
+
+`docker compose config/up` could not run here (no compose plugin); the same images were built
+with the shipped files and exercised via `docker exec`. Observed, not fixed (out of scope): an
+unreachable embedding server raises `httpx.ConnectError`, which `EmbeddingClient` never maps to
+`ToolError`, so `reconcile_startup` aborts and the MCP service exits at startup whenever a file
+needs indexing.

@@ -23,6 +23,7 @@ from watchdog.observers.api import BaseObserver
 from notekeeper_core.markdown_ast import chunk_markdown
 from notekeeper_core.models import PathEscapeError, ToolError
 from notekeeper_core.path_jail import MD_SUFFIX, to_vault_relative
+from notekeeper_mcp.observability import CHUNKS_EMBEDDED, INDEXER_RUNS
 from notekeeper_mcp.storage.embedder import EmbeddingClient
 from notekeeper_mcp.storage.repository import (
     delete_file,
@@ -86,8 +87,17 @@ class VaultIndexer:
         self._embedder = embedder
         self._vault_root = vault_root
 
-    async def reindex_file(self, abs_path: Path) -> bool:
+    async def reindex_file(self, abs_path: Path, *, trigger: str = "watch") -> bool:
         """Run Flow A steps 1-4 for one file. Returns `False` when it is unchanged."""
+        try:
+            changed = await self._reindex_file(abs_path)
+        except BaseException:
+            INDEXER_RUNS.labels(trigger=trigger, status="error").inc()
+            raise
+        INDEXER_RUNS.labels(trigger=trigger, status="ok").inc()
+        return changed
+
+    async def _reindex_file(self, abs_path: Path) -> bool:
         rel = to_vault_relative(self._vault_root, abs_path)
         try:
             data, mtime_ns = await asyncio.to_thread(_read_bytes_and_mtime, abs_path)
@@ -110,6 +120,7 @@ class VaultIndexer:
             # Leave the previous index in place rather than writing half a file.
             log.exception("Embedding failed for %s; its index is unchanged.", rel)
             raise
+        CHUNKS_EMBEDDED.inc(len(to_embed))
         await upsert_file_chunks(self._pool, rel, sha, mtime_ns, len(chunks), to_embed, vectors)
         return True
 
@@ -137,7 +148,7 @@ class VaultIndexer:
                 unchanged += 1
                 continue
             try:
-                reindexed += int(await self.reindex_file(self._vault_root / rel))
+                reindexed += int(await self.reindex_file(self._vault_root / rel, trigger="startup"))
             except ToolError:
                 continue  # one unreachable file must not abort the scan
 

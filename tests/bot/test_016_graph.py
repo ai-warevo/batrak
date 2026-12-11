@@ -22,14 +22,13 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 from notekeeper_bot.config import BotSettings
+from notekeeper_bot.graph.preview import section_body, unwrap_vault_note
 from notekeeper_bot.graph.workflow import (
     APOLOGY,
     MALFORMED_ARGUMENTS,
     REJECTION_PREFIX,
     SYSTEM_PROMPT,
     build_graph,
-    section_body,
-    unwrap_vault_note,
 )
 from notekeeper_bot.mcp_bridge import McpBridgeError, NotekeeperBridge
 from notekeeper_bot.tracing import TraceStore
