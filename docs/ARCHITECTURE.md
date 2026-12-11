@@ -88,7 +88,7 @@ sequenceDiagram
     participant G as Obsidian Vault + Git
 
     U->>B: "Update Status section in Project.md to Done"
-    B->>L: Messages + flat MCP tool schemas
+    B->>L: Messages + JSON step schema
     L-->>B: tool_call[id=1]: update_section(path="Project.md", heading="Status", content="Done")
 
     Note over B: REVIEW_GATE intercepts destructive mutation
@@ -103,7 +103,7 @@ sequenceDiagram
         U->>B: "Include a note about >90% test coverage"
         B->>B: Command(resume={"action": "revise", "feedback": ...})
         Note over B: Inject synthetic rejection ToolMessage into graph state
-        B->>L: Updated Messages + flat MCP tool schemas
+        B->>L: Updated Messages + JSON step schema
         L-->>B: tool_call[id=2]: update_section(..., content="Done (>90% test coverage)")
         B->>B: REVIEW_GATE -> LangGraph interrupt() with new diff
         B-->>U: Updated Unified Diff<br/>[✅ Approve] [✏️ Request Changes] [❌ Cancel]
@@ -181,7 +181,7 @@ Obsi.Note-O-Keeper/
 │   │   └── server.py                  # MCPServer Streamable HTTP / SSE server, X-Client header middleware
 │   └── notekeeper_bot/                # Layer 1 (Client — depends ONLY on notekeeper_core)
 │       ├── config.py                  # Pydantic Settings (TG_BOT_TOKEN, TG_ALLOWED_USER_IDS, AI_LLM_URL, AI_LLM_MODEL, MCP_URL, DB_DSN)
-│       ├── mcp_bridge.py              # Official MCP HTTP client + tool schema adapter for AsyncOpenAI
+│       ├── mcp_bridge.py              # Official MCP HTTP client
 │       ├── tracing.py                 # PostgreSQL llm_traces writer & /stats query helper
 │       ├── graph/
 │       │   ├── state.py               # TypedDict LangGraph state (messages, trace_id, pending_diff)
@@ -218,7 +218,7 @@ Obsi.Note-O-Keeper/
 ### Flow B: Query & Safe Mutation (Telegram -> LangGraph -> MCP -> Disk)
 1. **Auth Gate (`telegram/middleware.py`):** Every incoming Telegram update passes through outer middleware. If `from_user.id not in TG_ALLOWED_USER_IDS`, execution returns immediately with zero response.
 2. **Graph Entry (`graph/workflow.py`):** Authorized messages invoke `StateGraph` (`recursion_limit=10`) with `thread_id = str(chat_id)` backed by `AsyncPostgresSaver`.
-3. **LLM Step (`agent_node`):** Sends static `system` prompt + flat MCP tool schemas + message history to `llama.cpp` (`:6969`) via `AsyncOpenAI` (`max_tokens=1024`), logging token counts and latency to `llm_traces`.
+3. **LLM Step (`agent_node`):** Sends a static `system` prompt + message history to the LLM (`:6969`) via `AsyncOpenAI` (`max_tokens=1024`, `response_format` = the static JSON step schema of `graph/steps.py`: the model picks one action per call and the graph turns it into `tool_calls`), logging token counts and latency to `llm_traces`.
 4. **Routing & Execution:**
    * *Safe tools (`search_vault`, `read_note`, `create_note`, `append_to_note`):* Routed to `tools_node` -> `mcp_bridge.py` (`X-Client: notekeeper`) -> `notekeeper_mcp` acquires per-file lock, writes atomically, commits locally under `git_lock`, and returns `<vault_note>`-framed text back to `agent_node`.
    * *Destructive tools (`update_section`, `delete_note`):* Routed to `review_node` -> fetches current note via `read_note` -> builds unified diff -> calls `langgraph.types.interrupt()`.

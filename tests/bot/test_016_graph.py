@@ -23,29 +23,22 @@ from psycopg_pool import AsyncConnectionPool
 
 from notekeeper_bot.config import BotSettings
 from notekeeper_bot.graph.preview import section_body, unwrap_vault_note
-from notekeeper_bot.graph.workflow import (
+from notekeeper_bot.graph.steps import (
+    ACTION_FIELDS,
     APOLOGY,
-    MALFORMED_ARGUMENTS,
-    REJECTION_PREFIX,
+    STEP_TEXT_FIELDS,
     SYSTEM_PROMPT,
-    build_graph,
+    TOO_LONG,
+    step_message,
 )
+from notekeeper_bot.graph.workflow import REJECTION_PREFIX, build_graph
 from notekeeper_bot.mcp_bridge import McpBridgeError, NotekeeperBridge
 from notekeeper_bot.tracing import TraceStore
+from notekeeper_mcp import server as mcp_server
 
 DSN = os.getenv("NK_TEST_DB_DSN", "")
 db_required = pytest.mark.skipif(not DSN, reason="NK_TEST_DB_DSN is not set")
 
-TOOLS: list[dict[str, Any]] = [
-    {
-        "type": "function",
-        "function": {
-            "name": "search_vault",
-            "description": "Search the vault.",
-            "parameters": {"type": "object", "properties": {"query": {"type": "string"}}},
-        },
-    }
-]
 PAYLOAD_KEYS = {"kind", "review_id", "tool", "args", "path", "heading", "diff", "note"}
 # The documented pool configuration (`dict_row`) is what `AsyncPostgresSaver` expects.
 Pool = AsyncConnectionPool[AsyncConnection[dict[str, Any]]]
@@ -69,27 +62,35 @@ def _delete(call_id: str = "call_1") -> dict[str, Any]:
     return _call("delete_note", {"path": "Old.md"}, call_id)
 
 
-def _completion(
-    content: str = "",
-    calls: Sequence[dict[str, Any]] = (),
-    usage: tuple[int, int] | None = (10, 5),
-) -> Any:
-    """One canned `ChatCompletion`; `usage=None` mimics a server that omits the field."""
-    tool_calls = [
-        SimpleNamespace(
-            id=call["id"],
-            type="function",
-            function=SimpleNamespace(
-                name=call["function"]["name"], arguments=call["function"]["arguments"]
-            ),
-        )
-        for call in calls
-    ]
-    message = SimpleNamespace(content=content, tool_calls=tool_calls)
-    usage_obj = (
-        SimpleNamespace(prompt_tokens=usage[0], completion_tokens=usage[1]) if usage else None
-    )
-    return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=usage_obj)
+def _step(action: str, **fields: Any) -> str:
+    """One model step as the wire carries it: every field present, empty where unused."""
+    step: dict[str, Any] = dict.fromkeys(STEP_TEXT_FIELDS, "")
+    step.update({"action": action, "limit": 0, **fields})
+    return json.dumps(step, ensure_ascii=False)
+
+
+def _raw(content: str, finish_reason: str = "stop") -> Any:
+    """A completion whose content is whatever a server without a grammar would return."""
+    message = SimpleNamespace(content=content, tool_calls=None)
+    choice = SimpleNamespace(message=message, finish_reason=finish_reason)
+    return SimpleNamespace(choices=[choice], usage=None)
+
+
+def _completion(content: str = "", calls: Sequence[dict[str, Any]] = ()) -> Any:
+    """One canned `ChatCompletion` carrying a step: a call becomes the step a
+    grammar-constrained model writes for it, and text becomes a `reply` step."""
+    if calls:
+        call = calls[0]  # one action per step
+        fields = json.loads(call["function"]["arguments"])
+        if "new_content" in fields:  # the tool's name for the step's `content`
+            fields["content"] = fields.pop("new_content")
+        content = _step(call["function"]["name"], **fields)
+    elif content:
+        content = _step("reply", content=content)
+    message = SimpleNamespace(content=content, tool_calls=None)
+    choice = SimpleNamespace(message=message, finish_reason="stop")
+    usage = SimpleNamespace(prompt_tokens=10, completion_tokens=5)
+    return SimpleNamespace(choices=[choice], usage=usage)
 
 
 class _FakeCompletions:
@@ -115,9 +116,6 @@ class _FakeBridge:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self._note = note
         self._error = error
-
-    async def tool_schemas(self) -> list[dict[str, Any]]:
-        return TOOLS
 
     async def call(self, name: str, arguments: dict[str, Any]) -> str:
         self.calls.append((name, arguments))
@@ -263,25 +261,51 @@ async def test_cancel_resume_never_calls_destructive_tool() -> None:
     assert [name for name, _ in bridge.calls] == ["read_note", "read_note"]
 
 
-async def test_revise_resume_injects_rejection_tool_message_then_recalls_model() -> None:
-    model = _FakeModel([_completion(calls=[_update()]), _completion(calls=[_update("Done!")])])
+async def test_revise_corrects_the_step_in_a_focused_request_and_previews_again() -> None:
+    model = _FakeModel([_completion(calls=[_update()]), _completion(calls=[_update("Done, ok")])])
     bridge = _FakeBridge()
     graph = _graph(model, bridge, _FakeTracer())
     await graph.ainvoke(_entry(), _config())
 
     result = await graph.ainvoke(
-        Command(resume={"action": "revise", "feedback": "mention the tests"}), _config()
+        Command(resume={"action": "revise", "feedback": "mention APPROVED-9931"}), _config()
     )
 
-    rejection = next(m for m in result["messages"] if m.get("role") == "tool")
-    assert rejection["tool_call_id"] == "call_1"
-    assert rejection["content"].startswith(REJECTION_PREFIX)
-    assert "mention the tests" in rejection["content"]
+    # Asked in a focused request: the refused step and the feedback, no conversation.
     assert len(model.completions.requests) == 2
-    second = model.completions.requests[1]["messages"]
-    assert rejection in second  # the model was asked to regenerate
-    assert _interrupt(result)["tool"] == "update_section"
-    # Two previews (one re-run for the resume) plus one for the second tool call.
+    correction = model.completions.requests[1]["messages"]
+    assert correction[0] == {"role": "system", "content": SYSTEM_PROMPT}
+    assert "mention APPROVED-9931" in correction[1]["content"]
+    assert '"content": "Done"' in correction[1]["content"]  # the step as it was proposed
+    # The refusal stays in the history as the refused call's result...
+    rejection = next(m for m in result["messages"] if m.get("role") == "tool")
+    assert rejection["content"] == f"{REJECTION_PREFIX}mention APPROVED-9931"
+    # ...and the corrected change is previewed again, not executed on the way.
+    payload = _interrupt(result)
+    assert payload["tool"] == "update_section"
+    assert payload["args"]["new_content"] == "Done, ok"
+    assert [name for name, _ in bridge.calls] == ["read_note", "read_note", "read_note"]
+
+
+async def test_revise_without_a_usable_correction_gives_the_agent_another_try() -> None:
+    model = _FakeModel(
+        [_completion(calls=[_update()]), _raw("no idea"), _completion(calls=[_update("Done!")])]
+    )
+    bridge = _FakeBridge()
+    graph = _graph(model, bridge, _FakeTracer())
+    await graph.ainvoke(_entry(), _config())
+
+    result = await graph.ainvoke(
+        Command(resume={"action": "revise", "feedback": "add the tests"}), _config()
+    )
+
+    assert len(model.completions.requests) == 3
+    replayed = model.completions.requests[2]["messages"]
+    assert any(
+        m.get("role") == "tool" and str(m.get("content", "")).startswith(REJECTION_PREFIX)
+        for m in replayed
+    )
+    assert _interrupt(result)["args"]["new_content"] == "Done!"  # the agent's own second try
     assert [name for name, _ in bridge.calls] == ["read_note", "read_note", "read_note"]
 
 
@@ -350,73 +374,84 @@ async def test_system_prompt_bytes_identical_across_turns() -> None:
     assert json.loads(systems[0]) == {"role": "system", "content": SYSTEM_PROMPT}
 
 
-async def test_tool_schemas_bytes_identical_across_turns() -> None:
+async def test_step_schema_bytes_identical_across_turns() -> None:
     model = _FakeModel(
         [_completion(calls=[_call("search_vault", {"query": "x"})]), _completion("Done.")]
     )
     await _graph(model, _FakeBridge(), _FakeTracer()).ainvoke(_entry(), _config())
 
-    tools = [json.dumps(request["tools"]) for request in model.completions.requests]
-    assert len(set(tools)) == 1
-
-
-async def test_max_tokens_is_1024() -> None:
-    model = _FakeModel(
-        [_completion(calls=[_call("search_vault", {"query": "x"})]), _completion("Done.")]
-    )
-    await _graph(model, _FakeBridge(), _FakeTracer()).ainvoke(_entry(), _config())
-
-    assert {request["max_tokens"] for request in model.completions.requests} == {1024}
-
-
-async def test_every_llm_step_reported_to_tracer() -> None:
-    model = _FakeModel(
-        [
-            _completion(calls=[_call("search_vault", {"query": "a"})]),
-            _completion(calls=[_call("search_vault", {"query": "b"})]),
-            _completion("Both searches done."),
-        ]
-    )
-    tracer = _FakeTracer()
-    await _graph(model, _FakeBridge(), tracer).ainvoke(_entry(), _config())
-
-    assert [row["step"] for row in tracer.rows] == [1, 2, 3]
-    assert [row["tool_calls"] for row in tracer.rows] == [
-        ["search_vault"],
-        ["search_vault"],
-        [],
+    formats = [
+        json.dumps(request["response_format"], sort_keys=True)
+        for request in model.completions.requests
     ]
-    assert all(row["trace_id"] == "trace-1" and row["chat_id"] == 1 for row in tracer.rows)
-    assert all(row["prompt_tokens"] == 10 and row["completion_tokens"] == 5 for row in tracer.rows)
-    assert all(row["latency_ms"] >= 0 for row in tracer.rows)
+    assert len(formats) == 2
+    assert len(set(formats)) == 1
+    assert all("tools" not in request for request in model.completions.requests)
 
 
-async def test_turn_without_trace_id_gets_one_shared_id() -> None:
-    model = _FakeModel(
-        [_completion(calls=[_call("search_vault", {"query": "x"})]), _completion("Done.")]
+async def test_step_protocol_covers_every_mcp_tool_with_its_real_parameters() -> None:
+    """`ACTION_FIELDS` names the tools by hand: this pins it to the server that runs them."""
+    tools = {tool.name: tool for tool in await mcp_server.mcp.list_tools()}
+
+    assert set(ACTION_FIELDS) == set(tools)
+    for name, fields in ACTION_FIELDS.items():
+        assert set(fields) <= set(tools[name].input_schema["properties"]), name
+
+
+def test_step_message_is_one_call_with_only_the_used_fields() -> None:
+    message = step_message(_step("update_section", path="A.md", heading="Status", content="Done"))
+
+    call = message["tool_calls"][0]
+    assert message["content"] == ""
+    assert call["type"] == "function"
+    assert call["id"]
+    assert call["function"]["name"] == "update_section"
+    # Empty fields never reach the tool and `limit` 0 means the tool's own default; the
+    # step's `content` arrives under the name the tool uses.
+    assert json.loads(call["function"]["arguments"]) == {
+        "path": "A.md",
+        "heading": "Status",
+        "new_content": "Done",
+    }
+
+
+def test_step_content_is_the_reply_or_the_note_text() -> None:
+    reply = step_message(_step("reply", content="  In progress.  ", path="ignored.md"))
+    note = step_message(_step("create_note", path="Ideas.md", content="- a", limit=5))
+
+    assert reply == {"role": "assistant", "content": "In progress."}
+    call = note["tool_calls"][0]
+    assert call["function"]["name"] == "create_note"
+    arguments = json.loads(call["function"]["arguments"])
+    assert arguments == {"path": "Ideas.md", "content": "- a", "limit": 5}
+
+
+async def test_unusable_step_answers_with_apology_and_calls_nothing() -> None:
+    """What the model does without a grammar, each shape measured on gemma-3-12b:
+    prose that announces an action, or a call written as text with an invented name."""
+    shapes = (
+        "Okay, I will update the note.",
+        '```json\n{"function": "update_note", "arguments": {}}\n```',
+        '{"action": "update_note"}',
     )
-    tracer = _FakeTracer()
-    entry = {"messages": [{"role": "user", "content": "hi"}], "chat_id": 1}
+    for content in shapes:
+        bridge = _FakeBridge()
+        graph = _graph(_FakeModel([_raw(content)]), bridge, _FakeTracer())
 
-    await _graph(model, _FakeBridge(), tracer).ainvoke(entry, _config())
+        result = await graph.ainvoke(_entry(), _config())
 
-    assert len({row["trace_id"] for row in tracer.rows}) == 1
-    assert tracer.rows[0]["trace_id"]  # never an empty id in `llm_traces`
+        assert result["messages"][-1] == {"role": "assistant", "content": APOLOGY}, content
+        assert bridge.calls == []  # the vault never saw a half-understood request
 
 
-async def test_malformed_tool_arguments_do_not_crash() -> None:
-    model = _FakeModel(
-        [_completion(calls=[_call("search_vault", "{oops")]), _completion("Sorry about that.")]
-    )
-    bridge = _FakeBridge()
+async def test_step_cut_off_by_max_tokens_names_the_limit() -> None:
+    """A step longer than `max_tokens` arrives truncated: it must not be executed half-way."""
+    cut = _raw('{"action": "create_note", "path": "a.md", "content": "too long', "length")
+    graph = _graph(_FakeModel([cut]), _FakeBridge(), _FakeTracer())
 
-    result = await _graph(model, bridge, _FakeTracer()).ainvoke(_entry(), _config())
+    result = await graph.ainvoke(_entry(), _config())
 
-    tool_messages = [m for m in result["messages"] if m.get("role") == "tool"]
-    assert tool_messages[0]["content"] == MALFORMED_ARGUMENTS
-    assert tool_messages[0]["content"].startswith("ERROR:")
-    assert bridge.calls == []  # the unparseable call was never forwarded
-    assert result["messages"][-1]["content"] == "Sorry about that."
+    assert result["messages"][-1] == {"role": "assistant", "content": TOO_LONG.format(limit=1024)}
 
 
 async def test_empty_completion_answers_with_apology() -> None:

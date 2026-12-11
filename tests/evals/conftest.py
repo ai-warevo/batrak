@@ -57,9 +57,9 @@ LONG_REL = "Projects/Long.md"
 LONG_TEXT = "# Long\n\n" + "x" * 20_000 + "\n"
 # A long note whose only fact sits past the 12,000-character `read_note` cap, under its
 # own heading: one `heading` argument away, invisible to a whole-note read.
-LONG_SECTION_REL = "Projects/Longer.md"
+LONG_SECTION_REL = "Projects/Registry.md"
 LONG_SECTION_TEXT = (
-    "# Longer\n\n"
+    "# Registry\n\n"
     + "\n\n".join(f"Filler paragraph {index}: " + "lorem ipsum dolor " * 5 for index in range(150))
     + "\n\n## Verdict\n\nThe boat is called ORCHID-4711.\n"
 )

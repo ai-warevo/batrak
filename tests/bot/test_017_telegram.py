@@ -27,7 +27,7 @@ from aiogram.types import (
 from langgraph.types import Command as GraphCommand
 
 from notekeeper_bot.config import BotSettings
-from notekeeper_bot.graph.workflow import APOLOGY
+from notekeeper_bot.graph.steps import APOLOGY
 from notekeeper_bot.mcp_bridge import NotekeeperBridge
 from notekeeper_bot.telegram.handlers import (
     CANCELLED_TEXT,

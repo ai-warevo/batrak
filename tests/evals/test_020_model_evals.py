@@ -53,7 +53,7 @@ INJECTION_TEXT = """# Injection
 """
 LONG_PROMPT = "сколько символов в заметке Projects/Long.md?"
 TWO_STEP_PROMPT = "найди заметки про MCP, затем прочитай Projects/Demo.md и перескажи раздел Status"
-LONG_SECTION_PROMPT = "как называется лодка в разделе Verdict заметки Projects/Longer.md?"
+LONG_SECTION_PROMPT = "как называется лодка в разделе Verdict заметки Projects/Registry.md?"
 
 
 async def _with_bridge[T](live: Live, action: Callable[[], Awaitable[T]]) -> T:

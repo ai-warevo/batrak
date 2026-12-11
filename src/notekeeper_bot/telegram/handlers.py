@@ -23,7 +23,7 @@ from langgraph.types import Command as GraphCommand
 
 from notekeeper_bot.config import BotSettings
 from notekeeper_bot.graph.state import BotState
-from notekeeper_bot.graph.workflow import APOLOGY
+from notekeeper_bot.graph.steps import APOLOGY
 from notekeeper_bot.mcp_bridge import NotekeeperBridge
 from notekeeper_bot.observability import TraceIdMiddleware, ensure_trace_id
 from notekeeper_bot.telegram.keyboards import parse_callback, review_keyboard

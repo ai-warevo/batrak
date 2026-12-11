@@ -5,9 +5,8 @@ header `notekeeper_mcp` turns into commit attribution (`AGENTS.md` §3). Importi
 `notekeeper_mcp` (or `asyncpg`) here would break the layer contract, so the note
 index and the filesystem are simply not reachable from this package.
 
-The OpenAI `tools` array is passed through byte-for-byte from `list_tools()` and
-cached: a schema that changes between turns destroys `llama.cpp`'s KV-cache
-prefix (`AGENTS.md` §2), so nothing here sorts, renames or "improves" it.
+Which tools exist and what they take is `graph/steps.py`: the model is never shown an
+OpenAI `tools` array (that module says why), so this bridge only runs calls.
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ from typing import Any, TypeVar
 
 import httpx2
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import CallToolResult, TextContent, Tool
+from mcp.types import CallToolResult, TextContent
 
 from mcp import ClientSession
 from notekeeper_bot.observability import http_client_kwargs
@@ -38,18 +37,6 @@ class McpBridgeError(RuntimeError):
     """Raised when the MCP server cannot be reached after one reconnect attempt."""
 
 
-def openai_tool(tool: Tool) -> dict[str, Any]:
-    """Adapt one MCP tool to the OpenAI function schema without touching `parameters`."""
-    return {
-        "type": "function",
-        "function": {
-            "name": tool.name,
-            "description": tool.description or tool.name,
-            "parameters": tool.input_schema,
-        },
-    }
-
-
 class NotekeeperBridge:
     """One long-lived MCP session, reopened once when the transport dies."""
 
@@ -58,7 +45,6 @@ class NotekeeperBridge:
         self._max_output_chars = max_output_chars
         self._stack: AsyncExitStack | None = None
         self._session: ClientSession | None = None
-        self._schemas: list[dict[str, Any]] | None = None
 
     async def connect(self) -> None:
         """Open the HTTP client, the transport and one initialized `ClientSession`."""
@@ -91,13 +77,6 @@ class NotekeeperBridge:
         self._session = None
         if stack is not None:
             await stack.aclose()
-
-    async def tool_schemas(self) -> list[dict[str, Any]]:
-        """The OpenAI `tools` array, listed once and reused verbatim afterwards."""
-        if self._schemas is None:
-            listed = await self._recovering(lambda session: session.list_tools())
-            self._schemas = [openai_tool(tool) for tool in listed.tools]
-        return self._schemas
 
     async def call(self, name: str, arguments: dict[str, Any]) -> str:
         """Run one tool and return its text; a tool-level failure comes back as text."""

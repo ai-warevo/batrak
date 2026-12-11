@@ -26,6 +26,10 @@ class BotState(TypedDict, total=False):
     # write state before it pauses.
     pending_review: dict[str, Any] | None
     cancelled: bool
+    # Set while the last assistant message is a correction that still needs its review:
+    # after an approval the message history looks exactly the same, messages alone
+    # cannot tell "review the correction" from "run what was just approved".
+    revised: bool
 
 
 # Keys of the `interrupt()` payload: a contract with `telegram/handlers.py` (task 017).

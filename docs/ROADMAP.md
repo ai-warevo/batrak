@@ -34,7 +34,7 @@ Execute phases sequentially. Do not start the next phase until all checks in `AG
 * **Deliverables:**
   * `aiogram 3` bot with outer auth middleware silently dropping any `user.id not in TG_ALLOWED_USER_IDS`.
   * MCP HTTP client bridge connecting to `notekeeper_mcp` with `X-Client: notekeeper`.
-  * `LangGraph` (`StateGraph` + `AsyncPostgresSaver` on the shared PostgreSQL 17 `DB_DSN`, `recursion_limit=10`) orchestrator calling `llama.cpp` (`:6969`) via `AsyncOpenAI` (`max_tokens=1024`) with static system prompt + flat MCP tool schemas for KV-cache stability.
+  * `LangGraph` (`StateGraph` + `AsyncPostgresSaver` on the shared PostgreSQL 17 `DB_DSN`, `recursion_limit=10`) orchestrator calling `llama.cpp` (`:6969`) via `AsyncOpenAI` (`max_tokens=1024`) with a static system prompt + a static JSON step schema (`response_format`) for KV-cache stability.
   * Human-in-the-Loop `review_node` using `langgraph.types.interrupt()` for `delete_note` and `update_section`: fetches current note content, renders a unified diff preview with `[✅ Approve]`, `[✏️ Request Changes]`, and `[❌ Cancel]` inline buttons, and resumes via `Command(resume=...)` to execute, loop back with user critique, or abort cleanly.
   * Step-level PostgreSQL tracing table (`llm_traces` recording `trace_id`, `step`, token counts, latency in ms, and requested `tool_calls`) plus a `/stats` command.
   * On-demand model regression suite (`tests/evals/`, marked `@pytest.mark.eval`) verifying tool selection accuracy, destructive `interrupt()` enforcement, prompt-injection resistance, and answer groundedness against `:6969`.

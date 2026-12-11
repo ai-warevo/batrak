@@ -6,16 +6,14 @@ bridge's own logic is under test. The `llm_traces` cases are DB-gated on
 (`autocommit`, `prepare_threshold=0`, `dict_row`), never `asyncpg`.
 """
 
-import json
 import os
 import re
 from collections.abc import AsyncIterator, Sequence
-from types import SimpleNamespace
 from typing import Any, cast
 
 import psycopg
 import pytest
-from mcp.types import CallToolResult, ImageContent, TextContent, Tool
+from mcp.types import CallToolResult, ImageContent, TextContent
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from pydantic import ValidationError
@@ -27,22 +25,11 @@ from notekeeper_bot.mcp_bridge import (
     UNAVAILABLE,
     McpBridgeError,
     NotekeeperBridge,
-    openai_tool,
 )
 from notekeeper_bot.tracing import TraceStats, TraceStore, new_trace_id, render_stats
 
 DSN = os.getenv("NK_TEST_DB_DSN", "")
 db_required = pytest.mark.skipif(not DSN, reason="NK_TEST_DB_DSN is not set")
-
-SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {"query": {"type": "string"}, "limit": {"type": "integer", "default": 5}},
-    "required": ["query"],
-}
-
-
-def _tool(name: str = "search_vault", description: str = "Search the vault.") -> Tool:
-    return Tool(name=name, description=description, input_schema=SCHEMA)
 
 
 def _result(*texts: str, is_error: bool = False) -> CallToolResult:
@@ -57,12 +44,9 @@ class _FakeSession:
     def __init__(
         self,
         responses: Sequence[CallToolResult | Exception],
-        tools: Sequence[Tool] = (),
     ) -> None:
         self._responses = list(responses)
-        self._tools = list(tools)
         self.tool_calls = 0
-        self.list_calls = 0
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> CallToolResult:
         self.tool_calls += 1
@@ -72,43 +56,12 @@ class _FakeSession:
             raise response
         return response
 
-    async def list_tools(self) -> Any:
-        self.list_calls += 1
-        return SimpleNamespace(tools=self._tools)
-
 
 def _bridge(fake: _FakeSession) -> NotekeeperBridge:
     # `secret` in the URL userinfo is the leak this test file hunts for.
     bridge = NotekeeperBridge("http://notekeeper:secret@127.0.0.1:4242/mcp")
     bridge._session = cast(ClientSession, fake)
     return bridge
-
-
-async def test_bridge_schema_adapter_is_passthrough() -> None:
-    tool = _tool()
-
-    adapted = openai_tool(tool)
-
-    assert adapted["type"] == "function"
-    assert adapted["function"]["name"] == "search_vault"
-    assert adapted["function"]["description"] == "Search the vault."
-    assert adapted["function"]["parameters"] == tool.input_schema
-    # Byte-identical: a rewritten schema would invalidate the `llama.cpp` KV-cache.
-    assert json.dumps(adapted["function"]["parameters"], sort_keys=True) == json.dumps(
-        SCHEMA, sort_keys=True
-    )
-
-
-async def test_schema_cache_is_stable_across_calls() -> None:
-    fake = _FakeSession([], tools=[_tool("search_vault"), _tool("read_note")])
-    bridge = _bridge(fake)
-
-    first = await bridge.tool_schemas()
-    second = await bridge.tool_schemas()
-
-    assert json.dumps(first) == json.dumps(second)
-    assert [item["function"]["name"] for item in first] == ["search_vault", "read_note"]
-    assert fake.list_calls == 1  # cached, not re-listed between turns
 
 
 async def test_call_joins_text_parts() -> None:

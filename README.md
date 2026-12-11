@@ -80,7 +80,7 @@ Settings come from the environment (`.env` for compose). The ones production mus
 | Variable | Service | Meaning |
 |---|---|---|
 | `TG_BOT_TOKEN`, `TG_ALLOWED_USER_IDS` | bot | required; other users are dropped silently |
-| `AI_LLM_URL`, `AI_LLM_MODEL`, `AI_API_KEY` | bot | chat completions endpoint, sent as `Authorization: Bearer <key>`; empty keeps the `Bearer local` placeholder a local llama.cpp ignores |
+| `AI_LLM_URL`, `AI_LLM_MODEL`, `AI_API_KEY` | bot | chat completions endpoint; it must support `response_format: json_schema` (every model call is one grammar-constrained step). The key is sent as `Authorization: Bearer <key>`; empty keeps the `Bearer local` placeholder a local llama.cpp ignores |
 | `AI_EMBED_URL`, `AI_EMBED_MODEL`, `AI_EMBED_API_KEY` | mcp | embeddings endpoint; empty key sends no header. The model must produce 768-dimensional vectors |
 | `DB_DSN` | both | the stack's Postgres over its internal hostname |
 | `VAULT_GIT_SYNC_INTERVAL_SEC` | mcp | `pull --rebase` + `push` cadence (default `300`) |
