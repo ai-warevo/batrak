@@ -99,7 +99,7 @@ No other task touches more than 3 *source* modules, and no task mixes two unrela
 | :-- | :-- | :-- | :-- | :-- |
 | 015 | [015-bot-settings-tracing-and-mcp-bridge.md](015-bot-settings-tracing-and-mcp-bridge.md) | [x] | 001, 002, 013 | Bot settings, PostgreSQL `llm_traces` store, MCP client bridge with `X-Client: notekeeper`. |
 | 016 | [016-langgraph-agent-and-review-gate.md](016-langgraph-agent-and-review-gate.md) | [x] | 005, 015 | `StateGraph` with `agent`/`tools`/`review` nodes, `interrupt()` payload and `Command(resume=…)` branches. |
-| 017 | [017-telegram-auth-keyboards-handlers.md](017-telegram-auth-keyboards-handlers.md) | [ ] | 016 | Silent-drop auth middleware, `[Approve/Request Changes/Cancel]` keyboards, resume handlers. |
+| 017 | [017-telegram-auth-keyboards-handlers.md](017-telegram-auth-keyboards-handlers.md) | [x] | 016 | Silent-drop auth middleware, `[Approve/Request Changes/Cancel]` keyboards, resume handlers. |
 | 018 | [018-entrypoints-and-health-endpoints.md](018-entrypoints-and-health-endpoints.md) | [ ] | 012, 014, 017 | `python -m` entrypoints for both services and `/health` on each (NFR-03). |
 | 019 | [019-dockerfiles-and-compose-wiring.md](019-dockerfiles-and-compose-wiring.md) | [ ] | 006, 010, 018 | Production Dockerfiles, full compose wiring, healthchecks, Git-safe-directory setup. |
 | 020 | [020-eval-suite.md](020-eval-suite.md) | [ ] | 013, 014, 016, 019 | `@pytest.mark.eval` live-model suite: tool selection, gate enforcement, injection, grounding. |
